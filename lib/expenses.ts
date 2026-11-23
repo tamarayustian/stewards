@@ -115,13 +115,15 @@ export type ActivityItem = {
   shareAmount: Prisma.Decimal;
   participantCount: number;
   borrowerId: string | null;
+  /** The owning group is archived, so the expense itself is not editable. */
+  groupArchived: boolean;
 };
 
 export type { ActivityFilter } from '@/lib/expense-search';
 
 const activityInclude = {
   paidBy: { select: { name: true } },
-  group: { select: { name: true } },
+  group: { select: { name: true, archivedAt: true } },
   splits: { select: { settledAmount: true, amount: true, userId: true } },
   _count: { select: { splits: true } },
 } satisfies Prisma.ExpenseInclude;
@@ -164,6 +166,7 @@ function mapActivityItem(e: ActivityRow, userId: string): ActivityItem {
     shareAmount: mySplit ? mySplit.amount : new Prisma.Decimal(0),
     participantCount: e._count.splits,
     borrowerId,
+    groupArchived: e.group?.archivedAt != null,
   };
 }
 

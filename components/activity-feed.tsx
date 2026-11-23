@@ -12,6 +12,7 @@ import {
   SettleExpenseButton,
 } from '@/components/settle-expense-button';
 import { StatePill } from '@/components/state-pill';
+import { activityRowActions, hasActivityRowActions } from '@/lib/activity-actions';
 import { formatExpenseDate } from '@/lib/expense-date';
 import { type ActivityFilter, type ActivityItem } from '@/lib/expenses';
 
@@ -31,7 +32,7 @@ const columnClass: Record<Variant, string> = {
 };
 
 // Without the action column there is nothing to reserve at the end of the row.
-const readOnlyColumnClass: Record<Variant, string> = {
+const noActionColumnClass: Record<Variant, string> = {
   dashboard: 'min-[1240px]:grid-cols-[22px_minmax(0,1fr)_110px_54px_96px]',
   expenses: 'min-[1240px]:grid-cols-[84px_minmax(0,1.5fr)_140px_94px_94px_86px]',
   group: 'min-[1240px]:grid-cols-[84px_minmax(0,1fr)_120px_94px_86px]',
@@ -64,14 +65,18 @@ export function ActivityFeed({
   filter: ActivityFilter;
   variant?: Variant;
   showFilters?: boolean;
-  /** Hides every row action; used by an archived group, whose ledger is read-only. */
+  /** Hides non-settlement controls (edit/delete, reminders); an archived group
+   * is read-only but its ledger can still be settled. */
   readOnly?: boolean;
   emptyAction?: ReactNode;
   emptyTitle?: string;
   emptyMessage?: string;
 }) {
-  const headers = readOnly ? headerCells[variant].slice(0, -1) : headerCells[variant];
-  const gridClass = readOnly ? readOnlyColumnClass[variant] : columnClass[variant];
+  // The action column is only reserved when at least one row has a control.
+  const rows = items.map((item) => ({ item, actions: activityRowActions(item, readOnly) }));
+  const showActions = rows.some((row) => hasActivityRowActions(row.actions));
+  const headers = showActions ? headerCells[variant] : headerCells[variant].slice(0, -1);
+  const gridClass = showActions ? columnClass[variant] : noActionColumnClass[variant];
   const isExpenses = variant === 'expenses';
 
   return (
@@ -90,7 +95,7 @@ export function ActivityFeed({
             ))}
           </div>
 
-          {items.map((item, index) => {
+          {rows.map(({ item, actions }, index) => {
             const amount = item.isPayer
               ? item.amount
               : item.unsettled
@@ -181,18 +186,14 @@ export function ActivityFeed({
                   {tone === 'settled' ? 'Settled' : tone === 'part' ? 'Part paid' : 'Open'}
                 </StatePill>
 
-                {!readOnly && (
+                {hasActivityRowActions(actions) && (
                   <div className="col-span-full flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1 min-[1240px]:col-start-auto min-[1240px]:flex-nowrap min-[1240px]:justify-end min-[1240px]:pt-0">
-                    {!item.isPayer && item.unsettled && item.myShare.gt(0) && (
-                      <SettleExpenseButton expenseId={item.id} />
-                    )}
-                    {!item.isPayer && !item.unsettled && item.hasSettled && (
-                      <MarkUnpaidButton expenseId={item.id} />
-                    )}
-                    {item.isPayer && item.unsettled && item.borrowerId && (
+                    {actions.settle && <SettleExpenseButton expenseId={item.id} />}
+                    {actions.markUnpaid && <MarkUnpaidButton expenseId={item.id} />}
+                    {actions.markReceived && item.borrowerId && (
                       <MarkReceivedButton expenseId={item.id} splitUserId={item.borrowerId} />
                     )}
-                    {item.isPayer && item.unsettled && !item.borrowerId && (
+                    {actions.remind && (
                       <Link
                         href="/people"
                         className="text-[10px] font-medium uppercase tracking-[0.08em] text-cobalt underline-offset-4 hover:underline"
@@ -200,7 +201,7 @@ export function ActivityFeed({
                         Remind
                       </Link>
                     )}
-                    <ExpenseRowMenu expenseId={item.id} />
+                    {actions.manage && <ExpenseRowMenu expenseId={item.id} />}
                   </div>
                 )}
               </div>

@@ -124,7 +124,7 @@ export function GroupSettings({
             <h3 className="eyebrow text-cobalt">Archive</h3>
             <p className="mt-2 mb-3 text-[12px] leading-relaxed text-body">
               {archived
-                ? 'This group is archived and read-only. Unarchive it to add expenses or invite people.'
+                ? 'This group is archived. Unarchive it to add, edit or delete expenses, or to invite people.'
                 : 'Archive pauses new expenses and invites. Existing debts stay visible and can still be settled.'}
             </p>
             <GroupArchiveForm groupId={groupId} archived={archived} />

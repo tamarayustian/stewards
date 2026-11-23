@@ -109,8 +109,8 @@ export default async function PersonDetailPage({
               <div className="min-w-0">
                 <p className="eyebrow text-cobalt">Archived</p>
                 <p className="mt-1 text-[12.5px] leading-relaxed text-body">
-                  This group is read-only. New expenses, invites and row actions on this page are
-                  paused; the ledger stays visible.
+                  This group is archived. New expenses, invites and expense edits are paused; the
+                  ledger stays visible and debts can still be settled.
                 </p>
               </div>
               <GroupArchiveForm groupId={group.id} archived className="shrink-0" />

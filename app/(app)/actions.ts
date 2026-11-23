@@ -312,12 +312,17 @@ export async function deleteExpense(_prev: unknown, formData: FormData) {
     select: {
       groupId: true,
       paidById: true,
+      group: { select: { archivedAt: true } },
       splits: { select: { userId: true } },
     },
   });
 
   if (!expense) {
     return { error: 'Expense not found.' };
+  }
+
+  if (expense.group?.archivedAt) {
+    return { error: 'This group is archived. Unarchive it to delete expenses.' };
   }
 
   // Pairs first, mutation second: the rebuild must see the expense as deleted.
@@ -1105,11 +1110,15 @@ export async function editExpense(_prev: unknown, formData: FormData) {
       deletedAt: null,
       OR: [{ paidById: user.id }, { splits: { some: { userId: user.id } } }],
     },
-    include: { splits: { select: { userId: true } } },
+    include: { splits: { select: { userId: true } }, group: { select: { archivedAt: true } } },
   });
 
   if (!expense) {
     return { error: 'Expense not found.' };
+  }
+
+  if (expense.group?.archivedAt) {
+    return { error: 'This group is archived. Unarchive it to edit expenses.' };
   }
 
   // TODO: participants are intentionally locked to the expense's original split
