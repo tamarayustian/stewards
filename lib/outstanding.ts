@@ -61,6 +61,8 @@ export type PairCredit = {
   inViewersFavor: boolean;
   /** always positive, major units */
   amount: Prisma.Decimal;
+  /** The most recent transfer that left part of this credit unapplied. */
+  latestAt: Date;
 };
 
 /** The columns `summarizePairCredits` needs from an active `Settlement`. */
@@ -69,6 +71,8 @@ export type CreditSettlement = {
   toUserId: string;
   currency: string;
   amount: Prisma.Decimal | string;
+  /** The ledger date of the payment; ties are broken by `createdAt` elsewhere. */
+  occurredAt: Date;
   allocations: { amount: Prisma.Decimal | string }[];
 };
 
@@ -83,7 +87,13 @@ export function summarizePairCredits(
 ): PairCredit[] {
   const totals = new Map<
     string,
-    { counterpartyId: string; currency: string; inViewersFavor: boolean; cents: number }
+    {
+      counterpartyId: string;
+      currency: string;
+      inViewersFavor: boolean;
+      cents: number;
+      latestAt: Date;
+    }
   >();
 
   for (const settlement of settlements) {
@@ -103,13 +113,16 @@ export function summarizePairCredits(
     const counterpartyId = viewerPaid ? settlement.toUserId : settlement.fromUserId;
     const key = `${counterpartyId}|${settlement.currency}|${viewerPaid}`;
     const existing = totals.get(key);
-    if (existing) existing.cents += remainderCents;
-    else
+    if (existing) {
+      existing.cents += remainderCents;
+      if (settlement.occurredAt > existing.latestAt) existing.latestAt = settlement.occurredAt;
+    } else
       totals.set(key, {
         counterpartyId,
         currency: settlement.currency,
         inViewersFavor: viewerPaid,
         cents: remainderCents,
+        latestAt: settlement.occurredAt,
       });
   }
 
@@ -120,10 +133,11 @@ export function summarizePairCredits(
         a.currency.localeCompare(b.currency) ||
         Number(b.inViewersFavor) - Number(a.inViewersFavor),
     )
-    .map(({ counterpartyId, currency, inViewersFavor, cents }) => ({
+    .map(({ counterpartyId, currency, inViewersFavor, cents, latestAt }) => ({
       counterpartyId,
       currency,
       inViewersFavor,
       amount: new PrismaValue.Decimal(cents).div(100),
+      latestAt,
     }));
 }

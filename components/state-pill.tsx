@@ -7,6 +7,7 @@ const tones = {
   part: { dot: 'bg-tangerine', text: 'text-ink' },
   settled: { dot: 'bg-line-strong', text: 'text-ink-muted' },
   pending: { dot: 'bg-line-strong', text: 'text-ink-muted' },
+  credit: { dot: 'bg-sage', text: 'text-ink' },
 } as const;
 
 const labels = {
@@ -14,6 +15,7 @@ const labels = {
   part: 'Part paid',
   settled: 'Settled',
   pending: 'Pending',
+  credit: 'Credit',
 } as const;
 
 export function StatePill({

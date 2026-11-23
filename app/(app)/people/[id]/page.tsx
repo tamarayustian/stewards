@@ -11,8 +11,8 @@ import { MarkRemindersReadButton } from '@/components/mark-reminders-read-button
 import { Money } from '@/components/money';
 import { PageHead } from '@/components/page-head';
 import { PersonAvatar } from '@/components/person-avatar';
+import { PersonLedgerView } from '@/components/person-ledger';
 import { SectionLine } from '@/components/section-line';
-import { MarkReceivedButton, SettleExpenseButton } from '@/components/settle-expense-button';
 import { StatePill } from '@/components/state-pill';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
@@ -276,11 +276,8 @@ export default async function PersonDetailPage({
     const unreadFromThem = unreadCount > 0;
     const { counterparty } = detail;
 
-    const firstShared = [...detail.items].sort((a, b) => a.date.getTime() - b.date.getTime())[0];
-    const lastActivity = detail.items.reduce<Date | null>(
-      (latest, item) => (!latest || item.date > latest ? item.date : latest),
-      null,
-    );
+    const firstShared = detail.ledger.firstDate;
+    const lastActivity = detail.ledger.lastDate;
     const position = detail.net.gt(0)
       ? 'They owe you'
       : detail.net.isZero()
@@ -300,7 +297,7 @@ export default async function PersonDetailPage({
           <PageHead
             eyebrow="Direct · member"
             title={counterparty.name}
-            sub={firstShared ? `Since ${formatExpenseDate(firstShared.date)}` : undefined}
+            sub={firstShared ? `Since ${formatExpenseDate(firstShared)}` : undefined}
             actions={
               <CounterpartyActions
                 hasOwedToMe={detail.amountOwedToMe.gt(0)}
@@ -328,72 +325,25 @@ export default async function PersonDetailPage({
                 value: lastActivity ? formatExpenseDate(lastActivity) : '—',
                 detail: lastActivity ? 'Most recent shared expense' : 'No shared expenses yet',
               },
+              {
+                label: 'Settled together',
+                value: <Money amount={detail.ledger.settledTogether} currency={userCurrency} />,
+                detail: detail.ledger.settledTogether.isZero()
+                  ? 'Nothing cleared yet'
+                  : 'Cleared between you',
+              },
             ]}
           />
         </div>
 
-        <section className="mt-8">
-          <div className="hidden grid-cols-[84px_minmax(0,1fr)_110px_110px_80px_160px] items-center gap-3 border-b border-line py-2 min-[1100px]:grid">
-            {['Date', 'Expense', 'Total', 'Your share', 'State', 'Action'].map((heading) => (
-              <span key={heading} className="eyebrow">
-                {heading}
-              </span>
-            ))}
-          </div>
-
-          {detail.items.length === 0 ? (
-            <div className="border-y border-line px-4 py-10 text-center">
-              <p className="eyebrow">No entries</p>
-              <p className="mt-1 text-[13px] text-body">Nothing to settle.</p>
-            </div>
-          ) : (
-            detail.items.map((item) => (
-              <div
-                key={item.id}
-                className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1.5 border-b border-line py-3 min-[1100px]:grid-cols-[84px_minmax(0,1fr)_110px_110px_80px_160px] min-[1100px]:items-center min-[1100px]:gap-3"
-              >
-                <span className="num hidden text-[11px] text-ink-muted min-[1100px]:block">
-                  {formatExpenseDate(item.date)}
-                </span>
-
-                <div className="min-w-0">
-                  <p className="break-words text-[15px] font-medium text-ink">
-                    {item.note ?? 'Expense'}
-                  </p>
-                  <p className="text-[10.5px] text-ink-muted">
-                    <span className="min-[1100px]:hidden">{formatExpenseDate(item.date)} · </span>
-                    {item.direction === 'theyOweMe' ? 'You paid' : 'They paid'}
-                  </p>
-                </div>
-
-                <Money
-                  amount={item.amount}
-                  currency={item.currency}
-                  className="hidden text-[13px] min-[1100px]:block"
-                />
-
-                <Money
-                  amount={item.direction === 'theyOweMe' ? item.theirShare : item.myShare}
-                  currency={item.currency}
-                  className="justify-self-end text-[13px] min-[1100px]:justify-self-start"
-                />
-
-                <StatePill
-                  tone="open"
-                  className="col-start-2 justify-self-end min-[1100px]:col-start-auto min-[1100px]:justify-self-start"
-                />
-
-                <div className="col-span-full flex min-[1100px]:col-span-1 min-[1100px]:justify-end">
-                  {item.direction === 'theyOweMe' ? (
-                    <MarkReceivedButton expenseId={item.expenseId} splitUserId={counterparty.id} />
-                  ) : (
-                    <SettleExpenseButton expenseId={item.expenseId} />
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </section>
+        <div className="mt-8">
+          <PersonLedgerView
+            ledger={detail.ledger}
+            counterpartyId={counterparty.id}
+            counterpartyName={counterparty.name}
+            viewerCurrency={userCurrency}
+          />
+        </div>
       </div>
     );
   }

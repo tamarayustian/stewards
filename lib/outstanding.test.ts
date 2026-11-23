@@ -77,6 +77,7 @@ function settlement(partial: Partial<CreditSettlement> & Pick<CreditSettlement, 
     fromUserId: 'me',
     toUserId: 'alex',
     currency: 'HKD',
+    occurredAt: new Date('2026-11-01T00:00:00Z'),
     allocations: [],
     ...partial,
   } satisfies CreditSettlement;
@@ -163,5 +164,34 @@ describe('summarizePairCredits', () => {
         settlement({ amount: '10.00', allocations: [{ amount: '12.00' }] }),
       ]),
     ).toEqual([]);
+  });
+
+  it('dates a credit group by its most recent transfer', () => {
+    const [credit] = summarizePairCredits('me', [
+      settlement({
+        amount: '10.00',
+        occurredAt: new Date('2026-11-03T00:00:00Z'),
+      }),
+      settlement({
+        amount: '15.00',
+        occurredAt: new Date('2026-11-07T00:00:00Z'),
+      }),
+    ]);
+
+    expect(credit.amount.toFixed(2)).toBe('25.00');
+    expect(credit.latestAt).toEqual(new Date('2026-11-07T00:00:00Z'));
+  });
+
+  it('keeps a credit row when the remainder survives every allocation', () => {
+    const [credit] = summarizePairCredits('me', [
+      settlement({
+        amount: '60.00',
+        occurredAt: new Date('2026-11-02T00:00:00Z'),
+        allocations: [{ amount: '20.00' }],
+      }),
+    ]);
+
+    expect(credit.amount.toFixed(2)).toBe('40.00');
+    expect(credit.latestAt).toEqual(new Date('2026-11-02T00:00:00Z'));
   });
 });

@@ -691,6 +691,7 @@ export async function settleAll() {
           toUserId: true,
           currency: true,
           amount: true,
+          occurredAt: true,
           allocations: { select: { amount: true } },
         },
       });

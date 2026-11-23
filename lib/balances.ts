@@ -2,6 +2,7 @@ import {
   buildPairDetail,
   computePairSummaries,
   type Counterparty,
+  type Direction,
   type PairDetail,
   type PairSummary,
   type ShareRow,
@@ -9,7 +10,17 @@ import {
 import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
-import { hasOutstandingShare, outstandingDecimal, type PairCredit } from '@/lib/outstanding';
+import {
+  hasOutstandingShare,
+  outstandingDecimal,
+  summarizePairCredits,
+  type PairCredit,
+} from '@/lib/outstanding';
+import {
+  buildPersonLedger,
+  type PersonLedger,
+  type PersonLedgerExpense,
+} from '@/lib/person-ledger';
 
 export type { PairCredit };
 
@@ -173,6 +184,7 @@ const pairCreditSelect = {
   toUserId: true,
   currency: true,
   amount: true,
+  occurredAt: true,
   allocations: { select: { amount: true } },
 } satisfies Prisma.SettlementSelect;
 
@@ -180,15 +192,19 @@ const pairCreditSelect = {
 // no split is waiting for. It is shown beside a pair, never netted into a
 // balance and never stored in its own table.
 //
-// Exported for the upcoming Split Ledger UI, which renders it per pair. Nothing
-// calls it on a page render yet: `getPairOverview` used to load every settlement
-// the viewer is party to (with allocations) on each `/expenses` render and then
-// discard the result. Pair it with `summarizePairCredits` from `lib/outstanding`.
-export function loadPairCredits(userId: string) {
+// Pass `otherUserId` to scope the read to one pair for the person ledger; omit
+// it to read every settlement the viewer is party to. Pair the result with
+// `summarizePairCredits` from `lib/outstanding`.
+export function loadPairCredits(userId: string, otherUserId?: string) {
   return db.settlement.findMany({
     where: {
       deletedAt: null,
-      OR: [{ fromUserId: userId }, { toUserId: userId }],
+      OR: otherUserId
+        ? [
+            { fromUserId: userId, toUserId: otherUserId },
+            { fromUserId: otherUserId, toUserId: userId },
+          ]
+        : [{ fromUserId: userId }, { toUserId: userId }],
     },
     select: pairCreditSelect,
   });
@@ -268,115 +284,136 @@ export async function getPairOverview(userId: string): Promise<PairOverview> {
   };
 }
 
+const pairSplitSelect = {
+  id: true,
+  amount: true,
+  settledAmount: true,
+  expense: {
+    select: {
+      id: true,
+      createdAt: true,
+      occurredAt: true,
+      note: true,
+      amount: true,
+      currency: true,
+      rate: true,
+    },
+  },
+} satisfies Prisma.ExpenseSplitSelect;
+
+type PairSplit = Prisma.ExpenseSplitGetPayload<{ select: typeof pairSplitSelect }>;
+
+// One split feeds two views: the open-share row the existing pair detail and
+// WhatsApp draft already consume, and the ledger entry that also keeps the
+// cleared projection and the original share for the running-balance column.
+function toPairExpense(
+  split: PairSplit,
+  counterparty: Counterparty,
+  viewerCurrency: Currency,
+  direction: Direction,
+): { ledger: PersonLedgerExpense; shareRow: ShareRow | null } {
+  const rate = split.expense.currency === viewerCurrency ? 1 : Number(split.expense.rate ?? '1');
+  const outstanding = outstandingDecimal(split.amount, split.settledAmount);
+  const date = split.expense.occurredAt ?? split.expense.createdAt;
+
+  const ledger: PersonLedgerExpense = {
+    splitId: split.id,
+    expenseId: split.expense.id,
+    date,
+    createdAt: split.expense.createdAt,
+    note: split.expense.note,
+    total: split.expense.amount,
+    currency: split.expense.currency,
+    share: split.amount,
+    cleared: split.settledAmount,
+    rate,
+    direction,
+  };
+
+  if (!hasOutstandingShare(split.amount, split.settledAmount)) {
+    return { ledger, shareRow: null };
+  }
+
+  return {
+    ledger,
+    shareRow: {
+      splitId: split.id,
+      expenseId: split.expense.id,
+      date,
+      note: split.expense.note,
+      amount: split.expense.amount,
+      currency: split.expense.currency,
+      splitAmount: outstanding,
+      convertedAmount: outstanding.mul(rate),
+      party: counterparty,
+    },
+  };
+}
+
+export interface PersonPairDetail extends PairDetail {
+  /** The live ledger: running balances, credits, closed rows, settled total. */
+  ledger: PersonLedger;
+}
+
 export async function getPairDetail(
   userId: string,
   otherUserId: string,
-): Promise<PairDetail | null> {
-  // All four reads are independent — keep them in one round trip instead of
+): Promise<PersonPairDetail | null> {
+  // All five reads are independent — keep them in one round trip instead of
   // serialising the viewer-currency lookup in front of the split queries.
-  const [viewer, owedToMe, iOwe, counterpartyRow] = await Promise.all([
+  const [viewer, owedToMe, iOwe, counterpartyRow, settlements] = await Promise.all([
     db.user.findUnique({ where: { id: userId }, select: { currency: true } }),
     db.expenseSplit.findMany({
       where: {
-        settledAt: null,
         userId: otherUserId,
         expense: { ...activeExpenseWhere, paidById: userId },
       },
-      select: {
-        id: true,
-        amount: true,
-        settledAmount: true,
-        expense: {
-          select: {
-            id: true,
-            createdAt: true,
-            occurredAt: true,
-            note: true,
-            amount: true,
-            currency: true,
-            rate: true,
-          },
-        },
-      },
+      select: pairSplitSelect,
     }),
     db.expenseSplit.findMany({
       where: {
-        settledAt: null,
         userId,
         expense: { ...activeExpenseWhere, paidById: otherUserId },
       },
-      select: {
-        id: true,
-        amount: true,
-        settledAmount: true,
-        expense: {
-          select: {
-            id: true,
-            createdAt: true,
-            occurredAt: true,
-            note: true,
-            amount: true,
-            currency: true,
-            rate: true,
-          },
-        },
-      },
+      select: pairSplitSelect,
     }),
     db.user.findFirst({
       where: { id: otherUserId, deletedAt: null },
       select: { name: true, phone: true, isRegistered: true },
     }),
+    loadPairCredits(userId, otherUserId),
   ]);
 
   const viewerCurrency = (viewer?.currency ?? 'HKD') as Currency;
 
   if (!counterpartyRow) return null;
-  if (owedToMe.length === 0 && iOwe.length === 0) return null;
 
   const counterparty: Counterparty = { id: otherUserId, ...counterpartyRow };
 
-  const owedToMeRows: ShareRow[] = owedToMe
-    .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
-    .map((split) => {
-      const sameCurrency = split.expense.currency === viewerCurrency;
-      const rate = sameCurrency ? 1 : Number(split.expense.rate ?? '1');
-      const outstanding = outstandingDecimal(split.amount, split.settledAmount);
-      return {
-        splitId: split.id,
-        expenseId: split.expense.id,
-        date: split.expense.occurredAt ?? split.expense.createdAt,
-        note: split.expense.note,
-        amount: split.expense.amount,
-        currency: split.expense.currency,
-        splitAmount: outstanding,
-        convertedAmount: outstanding.mul(rate),
-        party: counterparty,
-      };
-    });
+  const owedToMeRows: ShareRow[] = [];
+  const iOweRows: ShareRow[] = [];
+  const ledgerExpenses: PersonLedgerExpense[] = [];
 
-  const iOweRows: ShareRow[] = iOwe
-    .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
-    .map((split) => {
-      const sameCurrency = split.expense.currency === viewerCurrency;
-      const rate = sameCurrency ? 1 : Number(split.expense.rate ?? '1');
-      const outstanding = outstandingDecimal(split.amount, split.settledAmount);
-      return {
-        splitId: split.id,
-        expenseId: split.expense.id,
-        date: split.expense.occurredAt ?? split.expense.createdAt,
-        note: split.expense.note,
-        amount: split.expense.amount,
-        currency: split.expense.currency,
-        splitAmount: outstanding,
-        convertedAmount: outstanding.mul(rate),
-        party: counterparty,
-      };
-    });
+  for (const split of owedToMe) {
+    const { ledger, shareRow } = toPairExpense(split, counterparty, viewerCurrency, 'theyOweMe');
+    ledgerExpenses.push(ledger);
+    if (shareRow) owedToMeRows.push(shareRow);
+  }
+  for (const split of iOwe) {
+    const { ledger, shareRow } = toPairExpense(split, counterparty, viewerCurrency, 'iOweThem');
+    ledgerExpenses.push(ledger);
+    if (shareRow) iOweRows.push(shareRow);
+  }
 
-  // Every share closed at zero leaves this pair with nothing to show.
-  if (owedToMeRows.length === 0 && iOweRows.length === 0) return null;
+  // Every share closed at zero leaves this pair with nothing to show, unless a
+  // payment is still holding credit no share could absorb: that money must stay
+  // visible instead of disappearing with the last open share.
+  const credits = summarizePairCredits(userId, settlements);
+  if (owedToMeRows.length === 0 && iOweRows.length === 0 && credits.length === 0) return null;
 
-  return buildPairDetail(counterparty, owedToMeRows, iOweRows);
+  const ledger = buildPersonLedger(ledgerExpenses, credits, viewerCurrency);
+
+  return { ...buildPairDetail(counterparty, owedToMeRows, iOweRows), ledger };
 }
 
 export interface ReminderRow {
