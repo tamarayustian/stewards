@@ -10,9 +10,11 @@ import { Money } from '@/components/money';
 import { PageHead } from '@/components/page-head';
 import { PeopleForm } from '@/components/people-form';
 import { PersonAvatar } from '@/components/person-avatar';
+import { RemindersInbox } from '@/components/reminders-inbox';
 import { SectionLine } from '@/components/section-line';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
+import { getPairOverview } from '@/lib/balances';
 import { formatMonthYear } from '@/lib/dates';
 import { getBalances, listContacts, listGroups } from '@/lib/expenses';
 import db from '@/lib/db';
@@ -24,14 +26,16 @@ export default async function GroupsPage() {
     redirect('/login');
   }
 
-  const [groups, contacts, balances, profile] = await Promise.all([
+  const [groups, contacts, balances, profile, pairOverview] = await Promise.all([
     listGroups(user.id),
     listContacts(user.id),
     getBalances(user.id),
     db.user.findUnique({ where: { id: user.id }, select: { currency: true } }),
+    getPairOverview(user.id),
   ]);
 
   const currency = profile?.currency ?? 'HKD';
+  const pairById = new Map(pairOverview.pairs.map((pair) => [pair.counterparty.id, pair]));
 
   return (
     <div>
@@ -62,9 +66,15 @@ export default async function GroupsPage() {
 
       <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0">
+          <RemindersInbox
+            reminders={pairOverview.reminders}
+            userCurrency={pairOverview.viewerCurrency}
+          />
+
           <SectionLine
             title="Groups"
             meta={`${groups.length} ${groups.length === 1 ? 'group' : 'groups'}`}
+            className={pairOverview.reminders.length > 0 ? 'mt-8' : undefined}
           >
             {groups.length > 0 ? (
               <div>
@@ -140,43 +150,76 @@ export default async function GroupsPage() {
           <SectionLine title="People" meta={`${contacts.length} on file`} className="mt-8">
             {contacts.length > 0 ? (
               <div>
-                <div className="hidden border-b border-line py-2 text-[8.5px] tracking-[0.16em] text-ink-muted uppercase sm:grid sm:grid-cols-[minmax(0,1fr)_120px_auto] sm:items-center sm:gap-3">
+                <div className="hidden border-b border-line py-2 text-[8.5px] tracking-[0.16em] text-ink-muted uppercase sm:grid sm:grid-cols-[minmax(0,1fr)_100px_150px_auto] sm:items-center sm:gap-3">
                   <span>Person</span>
                   <span>Relationship</span>
+                  <span>Balance</span>
                   <span className="sr-only">Action</span>
                 </div>
-                {contacts.map((contact) => (
-                  <div
-                    key={contact.id}
-                    className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_120px_auto] sm:gap-3"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <PersonAvatar name={contact.name} size="sm" />
-                      <div className="min-w-0">
-                        <p className="truncate text-[14px] font-medium">{contact.name}</p>
-                        <p className="truncate text-[10.5px] text-ink-muted">
-                          {contact.isRegistered ? contact.email : 'No account yet'}
-                        </p>
+                {contacts.map((contact) => {
+                  const pair = pairById.get(contact.id);
+                  const balance = pair && !pair.net.isZero() ? pair.net : null;
+
+                  return (
+                    <div
+                      key={contact.id}
+                      className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-b border-line py-3 sm:grid-cols-[minmax(0,1fr)_100px_150px_auto] sm:gap-3"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <PersonAvatar name={contact.name} size="sm" />
+                        <div className="min-w-0">
+                          <p className="truncate text-[14px] font-medium">{contact.name}</p>
+                          <p className="truncate text-[10.5px] text-ink-muted">
+                            {contact.isRegistered ? contact.email : 'No account yet'}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="hidden text-[10.5px] text-ink-muted sm:block">
+                        {contact.isRegistered ? 'Registered' : 'Contact'}
+                      </span>
+                      <div className="col-start-1 row-start-2 min-w-0 sm:col-start-auto sm:row-start-auto sm:text-right">
+                        {balance ? (
+                          <p className="text-[13px]">
+                            <span className="mr-1.5 text-[10px] tracking-[0.08em] text-ink-muted uppercase">
+                              {balance.gt(0) ? 'Owes you' : 'You owe'}
+                            </span>{' '}
+                            <Money
+                              amount={balance.abs()}
+                              currency={currency}
+                              className={balance.gt(0) ? 'text-sage' : 'text-rust'}
+                            />
+                          </p>
+                        ) : (
+                          <p className="text-[10.5px] text-ink-muted">Settled</p>
+                        )}
+                      </div>
+                      <div className="col-start-2 row-start-1 flex shrink-0 items-center gap-3 sm:col-start-auto sm:row-start-auto">
+                        {balance && (
+                          <Link
+                            href={`/people/${contact.id}`}
+                            aria-label={`Open ${contact.name}'s balance`}
+                            className="text-[10px] font-medium tracking-[0.12em] text-cobalt uppercase underline-offset-4 hover:underline"
+                          >
+                            Open
+                          </Link>
+                        )}
+                        <ConfirmAction
+                          action={removeContact}
+                          fields={[{ name: 'contactId', value: contact.id }]}
+                          title={`Remove ${contact.name}?`}
+                          description="They'll stop appearing when you add new expenses. Past expenses stay as they are."
+                          confirmLabel="Remove"
+                          pendingLabel="Removing…"
+                          trigger={
+                            <Button variant="ghost" size="sm" className="text-ink-muted">
+                              Remove
+                            </Button>
+                          }
+                        />
                       </div>
                     </div>
-                    <span className="text-[10.5px] text-ink-muted">
-                      {contact.isRegistered ? 'Registered' : 'Contact'}
-                    </span>
-                    <ConfirmAction
-                      action={removeContact}
-                      fields={[{ name: 'contactId', value: contact.id }]}
-                      title={`Remove ${contact.name}?`}
-                      description="They'll stop appearing when you add new expenses. Past expenses stay as they are."
-                      confirmLabel="Remove"
-                      pendingLabel="Removing…"
-                      trigger={
-                        <Button variant="ghost" size="sm" className="text-ink-muted">
-                          Remove
-                        </Button>
-                      }
-                    />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="border-b border-line px-4 py-10 text-center">
