@@ -12,6 +12,7 @@ import { PeopleForm } from '@/components/people-form';
 import { PersonAvatar } from '@/components/person-avatar';
 import { RemindersInbox } from '@/components/reminders-inbox';
 import { SectionLine } from '@/components/section-line';
+import { StatePill } from '@/components/state-pill';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
 import { getPairOverview } from '@/lib/balances';
@@ -87,12 +88,15 @@ export default async function GroupsPage() {
                       <p className="truncate font-heading text-[15px] font-bold tracking-[-0.02em]">
                         {group.name}
                       </p>
-                      <p className="mt-0.5 text-[10.5px] text-ink-muted">
-                        {group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}
-                        {' · '}
-                        {group.unsettledCount > 0
-                          ? `${group.unsettledCount} unsettled`
-                          : 'All square'}
+                      <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] text-ink-muted">
+                        <span>
+                          {group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}
+                          {' · '}
+                          {group.unsettledCount > 0
+                            ? `${group.unsettledCount} unsettled`
+                            : 'All square'}
+                        </span>
+                        {group.archived && <StatePill tone="settled">Archived</StatePill>}
                       </p>
                     </Link>
                     <div className="flex shrink-0 items-center gap-2">
@@ -121,12 +125,14 @@ export default async function GroupsPage() {
                           <Button
                             variant="destructive"
                             size="sm"
-                            disabled={group.unsettledCount > 0}
-                            aria-disabled={group.unsettledCount > 0}
+                            disabled={group.unsettledCount > 0 || group.archived}
+                            aria-disabled={group.unsettledCount > 0 || group.archived}
                             title={
-                              group.unsettledCount > 0
-                                ? 'Settle all expenses before deleting this group.'
-                                : undefined
+                              group.archived
+                                ? 'Unarchive this group to delete it.'
+                                : group.unsettledCount > 0
+                                  ? 'Settle all expenses before deleting this group.'
+                                  : undefined
                             }
                           >
                             Delete

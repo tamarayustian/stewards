@@ -6,6 +6,8 @@ import { ActivityFeed } from '@/components/activity-feed';
 import { BalanceStrip } from '@/components/balance-strip';
 import { ConfirmAction } from '@/components/confirm-action';
 import { CounterpartyActions } from '@/components/counterparty-actions';
+import { GroupArchiveForm, GroupSettings } from '@/components/group-settings';
+import { GroupSettlementPlan } from '@/components/group-settlement-plan';
 import { InviteMemberForm } from '@/components/invite-member-form';
 import { MarkRemindersReadButton } from '@/components/mark-reminders-read-button';
 import { Money } from '@/components/money';
@@ -45,6 +47,7 @@ export default async function PersonDetailPage({
   if (group) {
     const activity = await getActivity(user.id, activeFilter, 50, id);
     const balances = group.balances;
+    const isArchived = group.archivedAt !== null;
 
     return (
       <div className="space-y-8">
@@ -63,28 +66,35 @@ export default async function PersonDetailPage({
               {initials(group.name)}
             </span>
             <PageHead
-              eyebrow={`Group · ${group.name}`}
+              eyebrow={`Group · ${group.name}${isArchived ? ' · archived' : ''}`}
               title={group.name}
               sub={`${group.members.length} member${group.members.length === 1 ? '' : 's'} · ${group.unsettledCount} unsettled expense${group.unsettledCount === 1 ? '' : 's'}`}
               actions={
                 <>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    nativeButton={false}
-                    render={<Link href="#invite" />}
-                  >
-                    Invite
-                  </Button>
-                  <Button
-                    size="sm"
-                    nativeButton={false}
-                    render={
-                      <Link href={`/expenses/new?groupId=${group.id}&from=/people/${group.id}`} />
-                    }
-                  >
-                    <span aria-hidden>+</span> Add expense
-                  </Button>
+                  <GroupSettings groupId={group.id} name={group.name} archived={isArchived} />
+                  {!isArchived && (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        nativeButton={false}
+                        render={<Link href="#invite" />}
+                      >
+                        Invite
+                      </Button>
+                      <Button
+                        size="sm"
+                        nativeButton={false}
+                        render={
+                          <Link
+                            href={`/expenses/new?groupId=${group.id}&from=/people/${group.id}`}
+                          />
+                        }
+                      >
+                        <span aria-hidden>+</span> Add expense
+                      </Button>
+                    </>
+                  )}
                 </>
               }
             />
@@ -93,6 +103,18 @@ export default async function PersonDetailPage({
             <p className="mt-4 max-w-[64ch] text-[13px] leading-relaxed text-body">
               {group.description}
             </p>
+          )}
+          {isArchived && (
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-y border-line-strong bg-soft/60 px-4 py-3">
+              <div className="min-w-0">
+                <p className="eyebrow text-cobalt">Archived</p>
+                <p className="mt-1 text-[12.5px] leading-relaxed text-body">
+                  This group is read-only. New expenses, invites and row actions on this page are
+                  paused; the ledger stays visible.
+                </p>
+              </div>
+              <GroupArchiveForm groupId={group.id} archived className="shrink-0" />
+            </div>
           )}
         </div>
 
@@ -168,11 +190,18 @@ export default async function PersonDetailPage({
                   </Link>
                 }
               />
-              <ActivityFeed items={activity} filter={activeFilter} variant="group" />
+              <ActivityFeed
+                items={activity}
+                filter={activeFilter}
+                variant="group"
+                readOnly={isArchived}
+              />
             </section>
           </div>
 
           <aside className="flex flex-col gap-8">
+            <GroupSettlementPlan rows={group.plan} />
+
             <section className="border-t-2 border-ink pt-3">
               <h2 className="eyebrow text-cobalt">The group</h2>
               <dl className="mt-3 divide-y divide-line">
@@ -193,9 +222,15 @@ export default async function PersonDetailPage({
 
             <section id="invite" className="scroll-mt-6 border-t-2 border-ink pt-3">
               <h2 className="eyebrow text-cobalt">Invite</h2>
-              <div className="mt-4">
-                <InviteMemberForm groupId={group.id} />
-              </div>
+              {isArchived ? (
+                <p className="mt-3 text-[12px] leading-relaxed text-body">
+                  Invites are paused while this group is archived. Unarchive it to invite someone.
+                </p>
+              ) : (
+                <div className="mt-4">
+                  <InviteMemberForm groupId={group.id} />
+                </div>
+              )}
               {group.invites.length > 0 && (
                 <ul className="mt-4 divide-y divide-line border-t border-line">
                   {group.invites.map((invite) => {
@@ -214,7 +249,7 @@ export default async function PersonDetailPage({
                           <StatePill tone={isJoined ? 'settled' : 'pending'}>
                             {isJoined ? 'Joined' : 'Pending'}
                           </StatePill>
-                          {!isJoined && (
+                          {!isJoined && !isArchived && (
                             <ConfirmAction
                               action={cancelInvite}
                               fields={[

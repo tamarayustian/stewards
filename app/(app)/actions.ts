@@ -80,6 +80,9 @@ export async function createExpense(_prev: unknown, formData: FormData) {
     if (!group) {
       return { error: 'Group not found.' };
     }
+    if (group.archivedAt) {
+      return { error: 'This group is archived. Unarchive it to add expenses.' };
+    }
     // Group expenses split among the whole group.
     finalParticipantIds = group.members.map((m) => m.userId);
   } else {
@@ -252,6 +255,9 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
 
   if (!group) {
     return { error: 'Group not found.' };
+  }
+  if (group.archivedAt) {
+    return { error: 'Unarchive this group to delete it.' };
   }
 
   // Same meaning as `GroupSummary.unsettledCount` in `listGroups`: an expense is
@@ -1194,6 +1200,23 @@ export async function editExpense(_prev: unknown, formData: FormData) {
   redirect('/dashboard');
 }
 
+/** A live group the viewer belongs to; every group-settings write shares this gate. */
+async function groupForMember(groupId: string, userId: string) {
+  if (!groupId) return null;
+  return db.group.findFirst({
+    where: { id: groupId, deletedAt: null, members: { some: { userId } } },
+    select: { id: true, name: true, archivedAt: true },
+  });
+}
+
+/** Group name and archive state show up on every ledger surface. */
+function revalidateGroupPaths(groupId: string) {
+  revalidatePath('/people');
+  revalidatePath(`/people/${groupId}`);
+  revalidatePath('/dashboard');
+  revalidatePath('/expenses');
+}
+
 export async function createGroup(_prev: unknown, formData: FormData) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
@@ -1217,6 +1240,67 @@ export async function createGroup(_prev: unknown, formData: FormData) {
   redirect(`/people/${group.id}`);
 }
 
+export async function renameGroup(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const groupId = (formData.get('groupId') as string) || '';
+  const name = (formData.get('name') as string)?.trim() ?? '';
+
+  if (!name) {
+    return { error: 'Enter a group name.' };
+  }
+
+  const group = await groupForMember(groupId, user.id);
+  if (!group) {
+    return { error: 'Group not found.' };
+  }
+  if (group.archivedAt) {
+    return { error: 'Unarchive this group to rename it.' };
+  }
+
+  await db.group.update({ where: { id: group.id }, data: { name } });
+
+  revalidateGroupPaths(group.id);
+  return {};
+}
+
+// Archive pauses the group workspace: no new expenses or invites. The ledger
+// itself stays settleable everywhere — archive must not trap an existing debt.
+export async function archiveGroup(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const group = await groupForMember((formData.get('groupId') as string) || '', user.id);
+  if (!group) {
+    return { error: 'Group not found.' };
+  }
+
+  if (!group.archivedAt) {
+    await db.group.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
+  }
+
+  revalidateGroupPaths(group.id);
+  return {};
+}
+
+export async function unarchiveGroup(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const group = await groupForMember((formData.get('groupId') as string) || '', user.id);
+  if (!group) {
+    return { error: 'Group not found.' };
+  }
+
+  if (group.archivedAt) {
+    await db.group.update({ where: { id: group.id }, data: { archivedAt: null } });
+  }
+
+  revalidateGroupPaths(group.id);
+  return {};
+}
+
 export async function inviteToGroup(_prev: unknown, formData: FormData) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
@@ -1226,12 +1310,12 @@ export async function inviteToGroup(_prev: unknown, formData: FormData) {
 
   if (!groupId) return { error: 'Group not found.' };
 
-  const group = await db.group.findFirst({
-    where: { id: groupId, deletedAt: null, members: { some: { userId: user.id } } },
-    select: { id: true },
-  });
+  const group = await groupForMember(groupId, user.id);
   if (!group) {
     return { error: 'Group not found.' };
+  }
+  if (group.archivedAt) {
+    return { error: 'This group is archived. Unarchive it to invite people.' };
   }
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {

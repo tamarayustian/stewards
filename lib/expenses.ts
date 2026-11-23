@@ -2,6 +2,7 @@ import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
+import { buildGroupSettlementPlan, type GroupSettlementPlanRow } from '@/lib/group-settlement-plan';
 import { hasOutstandingShare, outstandingDecimal } from '@/lib/outstanding';
 import { buildActivityWhere, type ActivityFilter } from '@/lib/expense-search';
 
@@ -192,9 +193,7 @@ export type ActivityPage = {
   groups: { id: string; name: string }[];
 };
 
-export async function listGroupOptions(
-  userId: string,
-): Promise<{ id: string; name: string }[]> {
+export async function listGroupOptions(userId: string): Promise<{ id: string; name: string }[]> {
   return db.group.findMany({
     where: { deletedAt: null, members: { some: { userId } } },
     select: { id: true, name: true },
@@ -259,6 +258,7 @@ export async function hasAnyActivity(userId: string): Promise<boolean> {
 export type GroupSummary = {
   id: string;
   name: string;
+  archived: boolean;
   memberCount: number;
   unsettledCount: number;
   members: { id: string; name: string }[];
@@ -309,6 +309,7 @@ export async function listGroups(userId: string): Promise<GroupSummary[]> {
   return memberships.map((m) => ({
     id: m.group.id,
     name: m.group.name,
+    archived: m.group.archivedAt !== null,
     memberCount: m.group.members.length,
     unsettledCount: unsettledCount(m.group.expenses),
     members: m.group.members.map((member) => ({
@@ -330,11 +331,13 @@ export type GroupDetail = {
   id: string;
   name: string;
   description: string | null;
+  archivedAt: Date | null;
   members: { id: string; name: string }[];
   invites: GroupInviteSummary[];
   unsettledCount: number;
   viewerCurrency: string;
   balances: GroupBalances;
+  plan: GroupSettlementPlanRow[];
 };
 
 export async function getGroup(groupId: string, userId: string): Promise<GroupDetail | null> {
@@ -354,9 +357,16 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
             currency: true,
             rate: true,
             paidById: true,
+            occurredAt: true,
+            createdAt: true,
             splits: {
               where: { settledAt: null, amount: { gt: 0 } },
-              select: { userId: true, amount: true, settledAmount: true },
+              select: {
+                id: true,
+                userId: true,
+                amount: true,
+                settledAmount: true,
+              },
             },
           },
         },
@@ -367,12 +377,32 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
   if (!group) return null;
 
   const viewerCurrency = viewer?.currency ?? 'HKD';
+  const members = group.members.map((m) => ({ id: m.user.id, name: m.user.name }));
+
+  // A split can belong to someone who is no longer on the member list (legacy
+  // or merged rows). The plan still owes them a name, so resolve only those ids.
+  const names = new Map(members.map((member) => [member.id, member.name]));
+  const missingNames = new Set<string>();
+  for (const expense of group.expenses) {
+    if (!names.has(expense.paidById)) missingNames.add(expense.paidById);
+    for (const split of expense.splits) {
+      if (!names.has(split.userId)) missingNames.add(split.userId);
+    }
+  }
+  if (missingNames.size > 0) {
+    const rows = await db.user.findMany({
+      where: { id: { in: [...missingNames] } },
+      select: { id: true, name: true },
+    });
+    for (const row of rows) names.set(row.id, row.name);
+  }
 
   return {
     id: group.id,
     name: group.name,
     description: group.description,
-    members: group.members.map((m) => ({ id: m.user.id, name: m.user.name })),
+    archivedAt: group.archivedAt,
+    members,
     invites: group.invites.map((i) => ({
       id: i.id,
       email: i.email,
@@ -383,6 +413,7 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     unsettledCount: unsettledCount(group.expenses),
     viewerCurrency,
     balances: summarizeGroupBalances(group.expenses, userId, viewerCurrency),
+    plan: buildGroupSettlementPlan(group.expenses, names),
   };
 }
 
