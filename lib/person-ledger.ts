@@ -151,7 +151,7 @@ export function buildPersonLedger(
 
   const creditRows = credits.map<PersonLedgerCreditRow>((credit) => ({
     kind: 'credit',
-    id: `credit:${credit.counterpartyId}:${credit.currency}:${credit.inViewersFavor ? 'them' : 'me'}`,
+    id: `credit:${credit.counterpartyId}:${credit.currency}:${credit.inViewersFavor ? 'me' : 'them'}`,
     date: credit.latestAt,
     createdAt: credit.latestAt,
     currency: credit.currency,

@@ -18,7 +18,6 @@ import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
 import { initials } from '@/lib/avatars';
 import { getPairDetail } from '@/lib/balances';
-import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
 import { formatExpenseDate } from '@/lib/expense-date';
 import { getActivity, getGroup, type ActivityFilter } from '@/lib/expenses';
@@ -262,19 +261,14 @@ export default async function PersonDetailPage({
     // non-zero net balance, so one count against this sender replaces the
     // full pair-balance scan listReminders() used to run here.
     const showReminders = detail.amountIOwe.gt(0) && !detail.net.isZero();
-    const [profile, unreadCount] = await Promise.all([
-      db.user.findUnique({
-        where: { id: user.id },
-        select: { currency: true },
-      }),
-      showReminders
-        ? db.reminder.count({ where: { toId: user.id, fromId: id, readAt: null } })
-        : Promise.resolve(0),
-    ]);
-    const userCurrency = (profile?.currency ?? 'HKD') as Currency;
+    const unreadCount = showReminders
+      ? await db.reminder.count({ where: { toId: user.id, fromId: id, readAt: null } })
+      : 0;
 
     const unreadFromThem = unreadCount > 0;
     const { counterparty } = detail;
+    // The ledger already resolved the viewer's home currency; don't ask again.
+    const userCurrency = detail.ledger.viewerCurrency;
 
     const firstShared = detail.ledger.firstDate;
     const lastActivity = detail.ledger.lastDate;
@@ -323,7 +317,7 @@ export default async function PersonDetailPage({
               {
                 label: 'Last activity',
                 value: lastActivity ? formatExpenseDate(lastActivity) : '—',
-                detail: lastActivity ? 'Most recent shared expense' : 'No shared expenses yet',
+                detail: lastActivity ? 'Most recent ledger activity' : 'No ledger activity yet',
               },
               {
                 label: 'Settled together',
