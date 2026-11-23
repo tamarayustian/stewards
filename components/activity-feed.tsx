@@ -1,9 +1,7 @@
 import Link from 'next/link';
-import { Pencil, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 
-import { deleteExpense } from '@/app/(app)/actions';
-import { ConfirmAction } from '@/components/confirm-action';
+import { ExpenseRowMenu } from '@/components/expense-row-menu';
 import { Money } from '@/components/money';
 import { PersonAvatar } from '@/components/person-avatar';
 import { PillTabs } from '@/components/pill-tabs';
@@ -14,7 +12,6 @@ import {
   SettleExpenseButton,
 } from '@/components/settle-expense-button';
 import { StatePill } from '@/components/state-pill';
-import { Button } from '@/components/ui/button';
 import { formatExpenseDate } from '@/lib/expense-date';
 import { type ActivityFilter, type ActivityItem } from '@/lib/expenses';
 
@@ -188,36 +185,7 @@ export function ActivityFeed({
                       Remind
                     </Link>
                   )}
-                  <Button
-                    nativeButton={false}
-                    render={<Link href={`/expenses/${item.id}/edit`} />}
-                    variant="ghost"
-                    size="icon-sm"
-                    className="text-ink-muted hover:text-ink"
-                    title="Edit expense"
-                    aria-label="Edit expense"
-                  >
-                    <Pencil className="size-3.5" aria-hidden="true" />
-                  </Button>
-                  <ConfirmAction
-                    action={deleteExpense}
-                    fields={[{ name: 'expenseId', value: item.id }]}
-                    title="Delete this expense?"
-                    description="The expense and its splits will be hidden from you and everyone else."
-                    confirmLabel="Delete"
-                    pendingLabel="Deleting…"
-                    trigger={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        className="text-rust hover:bg-rust/5 hover:text-rust"
-                        title="Delete expense"
-                        aria-label="Delete expense"
-                      >
-                        <Trash2 className="size-3.5" aria-hidden="true" />
-                      </Button>
-                    }
-                  />
+                  <ExpenseRowMenu expenseId={item.id} />
                 </div>
               </div>
             );
