@@ -150,6 +150,61 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+  .legal-body {
+    counter-reset: legal-section;
+  }
+  .legal-body h2 {
+    display: flex;
+    align-items: baseline;
+    gap: 9px;
+    margin: 18px 0 7px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    font-family: var(--font-syne);
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+    counter-increment: legal-section;
+  }
+  .legal-body h2::before {
+    content: counter(legal-section, decimal-leading-zero);
+    font-family: var(--font-jetbrains-mono);
+    font-size: 8px;
+    font-style: normal;
+    color: var(--cobalt);
+  }
+  .legal-body p {
+    margin: 0 0 8px;
+    max-width: 69ch;
+    font-size: 15px;
+    line-height: 1.55;
+    color: var(--body);
+  }
+  .legal-body ul {
+    margin: 0 0 12px;
+    padding-left: 1.5em;
+    list-style: disc;
+  }
+  .legal-body li {
+    margin: 0 0 4px;
+    color: var(--body);
+  }
+  .legal-body li strong {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .legal-body a {
+    color: var(--cobalt);
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+  }
+  .legal-body a:hover {
+    color: var(--cobalt-deep);
+  }
 }
 
 .app-rail :focus-visible {
