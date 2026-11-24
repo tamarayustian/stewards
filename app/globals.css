@@ -171,7 +171,8 @@
   }
   html[data-rail='collapsed'] .rail-brand,
   html[data-rail='collapsed'] .rail-label,
-  html[data-rail='collapsed'] .rail-user-text {
+  html[data-rail='collapsed'] .rail-user-text,
+  html[data-rail='collapsed'] .rail-group {
     display: none;
   }
   html[data-rail='collapsed'] .rail-active-bar {

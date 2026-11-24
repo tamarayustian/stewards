@@ -263,6 +263,7 @@ export type GroupSummary = {
   name: string;
   archived: boolean;
   memberCount: number;
+  joinedAt: Date;
   unsettledCount: number;
   members: { id: string; name: string }[];
 };
@@ -314,6 +315,7 @@ export async function listGroups(userId: string): Promise<GroupSummary[]> {
     name: m.group.name,
     archived: m.group.archivedAt !== null,
     memberCount: m.group.members.length,
+    joinedAt: m.joinedAt,
     unsettledCount: unsettledCount(m.group.expenses),
     members: m.group.members.map((member) => ({
       id: member.user.id,

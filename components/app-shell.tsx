@@ -24,11 +24,20 @@ const navItems = [
   { href: '/settings', label: 'Settings' },
 ];
 
+interface RailGroup {
+  id: string;
+  name: string;
+  memberCount: number;
+  since: string;
+  members: { id: string; name: string }[];
+}
+
 interface AppShellProps {
   children: React.ReactNode;
   userName: string;
   userInitials: string;
   userCurrency: string;
+  railGroup: RailGroup | null;
   // Resolved (streamed) inside Suspense so the nav renders immediately.
   unreadReminders: Promise<number>;
 }
@@ -71,6 +80,7 @@ export function AppShell({
   userName,
   userInitials,
   userCurrency,
+  railGroup,
   unreadReminders,
 }: AppShellProps) {
   const pathname = usePathname();
@@ -79,6 +89,8 @@ export function AppShell({
   function isActive(href: string) {
     return pathname === href || pathname.startsWith(href + '/');
   }
+
+  const groupActive = railGroup ? isActive(`/people/${railGroup.id}`) : false;
 
   useEffect(() => {
     const collapsed = document.documentElement.dataset.rail === 'collapsed';
@@ -144,6 +156,50 @@ export function AppShell({
         </nav>
 
         <div className="mt-auto border-t border-white/20 pt-4">
+          {railGroup && (
+            <Link
+              href={`/people/${railGroup.id}`}
+              aria-current={groupActive ? 'page' : undefined}
+              className={cn(
+                'rail-group relative mb-4 block border-b border-white/20 pb-4 transition-opacity hover:opacity-90',
+                groupActive && 'opacity-100',
+              )}
+            >
+              {groupActive && (
+                <span
+                  className="absolute top-0 -left-5 h-full w-[3px] bg-paper"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="num block text-[8px] uppercase tracking-[0.16em] text-paper/60">
+                Open table
+              </span>
+              <span className="mt-1 block truncate font-heading text-[14px] font-bold text-paper">
+                {railGroup.name}
+              </span>
+              <span className="mt-0.5 block text-[10px] text-paper/60">
+                {railGroup.memberCount} members · since {railGroup.since}
+              </span>
+              <span className="mt-2 flex items-center">
+                {railGroup.members.map((member, index) => (
+                  <PersonAvatar
+                    key={member.id}
+                    name={member.name}
+                    size="xs"
+                    className={cn(
+                      '!bg-paper !text-cobalt ring-2 ring-cobalt',
+                      index > 0 && '-ml-1.5',
+                    )}
+                  />
+                ))}
+                {railGroup.memberCount > railGroup.members.length && (
+                  <span className="num -ml-1 flex size-[22px] items-center justify-center rounded-full bg-cobalt text-[9px] text-paper ring-2 ring-cobalt">
+                    +{railGroup.memberCount - railGroup.members.length}
+                  </span>
+                )}
+              </span>
+            </Link>
+          )}
           <button
             ref={toggleRef}
             type="button"
