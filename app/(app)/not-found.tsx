@@ -1,4 +1,3 @@
-import { Compass } from 'lucide-react';
 import Link from 'next/link';
 
 import { ErrorState } from '@/components/error-state';
@@ -6,15 +5,20 @@ import { Button } from '@/components/ui/button';
 
 export default function NotFound() {
   return (
-    <ErrorState
-      icon={Compass}
-      tone="primary"
-      title="This page wandered off."
-      message="Nothing lives at this address. The link may be old, or it led somewhere that moved."
-    >
-      <Button nativeButton={false} render={<Link href="/dashboard" />}>
-        Back to dashboard
-      </Button>
-    </ErrorState>
+    <div className="flex min-h-[60vh] items-center justify-center">
+      <ErrorState
+        eyebrow="404 · Not found"
+        ghost="404"
+        title="This page wandered off."
+        message="The link is old, or the tab was closed. Your balances are exactly where you left them."
+      >
+        <Button variant="outline" nativeButton={false} render={<Link href="/" />}>
+          Back home
+        </Button>
+        <Button nativeButton={false} render={<Link href="/dashboard" />}>
+          Open dashboard
+        </Button>
+      </ErrorState>
+    </div>
   );
 }
