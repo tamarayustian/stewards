@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 const sectionLinks = [
   { href: '/#ledger-section', label: 'The ledger' },
@@ -25,7 +26,11 @@ export function SiteHeader({ signedIn }: { signedIn: boolean }) {
           See a live tab
         </Link>
       )}
-      <Button nativeButton={false} render={<Link href="/dashboard" />}>
+      <Button
+        nativeButton={false}
+        render={<Link href="/dashboard" />}
+        className={cn(!isHome && 'h-11')}
+      >
         Open app
       </Button>
     </>
@@ -47,6 +52,7 @@ export function SiteHeader({ signedIn }: { signedIn: boolean }) {
     <Button
       nativeButton={false}
       render={<Link href={pathname === '/register' ? '/login' : '/register'} />}
+      className="h-11"
     >
       {pathname === '/register' ? 'Sign in' : 'Start a tab'}
     </Button>
@@ -54,12 +60,27 @@ export function SiteHeader({ signedIn }: { signedIn: boolean }) {
 
   return (
     <header className="border-b border-line bg-paper">
-      <div className="mx-auto flex max-w-[1320px] items-center justify-between gap-6 px-5 py-5 sm:px-10">
+      <div
+        className={cn(
+          'mx-auto flex max-w-[1320px] items-center justify-between gap-6 px-5 sm:px-10',
+          isHome ? 'py-5' : 'h-14 sm:h-[72px]',
+        )}
+      >
         <Link href="/" className="flex shrink-0 items-center gap-2.5">
-          <span className="flex size-7 items-center justify-center rounded-[5px] bg-cobalt font-heading text-[15px] font-extrabold text-paper">
+          <span
+            className={cn(
+              'flex items-center justify-center rounded-[5px] bg-cobalt font-heading text-[15px] font-extrabold text-paper',
+              isHome ? 'size-7' : 'size-[29px]',
+            )}
+          >
             §
           </span>
-          <span className="font-heading text-[17px] font-extrabold tracking-[-0.03em] text-ink">
+          <span
+            className={cn(
+              'font-heading font-extrabold tracking-[-0.03em] text-ink',
+              isHome ? 'text-[17px]' : 'text-[21px]',
+            )}
+          >
             Stewards
           </span>
         </Link>

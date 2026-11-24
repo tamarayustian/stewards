@@ -1,14 +1,15 @@
 'use client';
 
-import { Sprout } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import Link from 'next/link';
 import { startTransition, useActionState, useState } from 'react';
 
 import { login } from '@/app/auth/actions';
 import { validateEmail, validatePassword } from '@/lib/auth-validation';
+import { AuthSheet } from '@/components/auth-sheet';
+import { FormError } from '@/components/form-message';
 import { PasswordInput } from '@/components/password-input';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
@@ -39,50 +40,72 @@ function LoginPage() {
   }
 
   return (
-    <div className="flex flex-1 items-center justify-center px-4">
-      <Card className="w-full max-w-sm">
-        <CardHeader className="items-center text-center">
-          <div className="mb-2 flex size-10 items-center justify-center rounded-xl bg-primary/10">
-            <Sprout className="size-5 text-primary" />
-          </div>
-          <CardTitle>Sign in</CardTitle>
-          <CardDescription>Enter your email and password</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} noValidate className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input id="email" name="email" type="email" required autoComplete="email" />
-              {errors.email && <p className="text-xs text-destructive">{errors.email}</p>}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
-              <PasswordInput
-                id="password"
-                name="password"
-                required
-                minLength={6}
-                autoComplete="current-password"
-              />
-              {errors.password && <p className="text-xs text-destructive">{errors.password}</p>}
-            </div>
-            {state?.error && <p className="text-sm text-destructive">{state.error}</p>}
-            <Button type="submit" disabled={pending} className="w-full">
-              {pending ? 'Signing in...' : 'Sign in'}
-            </Button>
-          </form>
-          <p className="mt-4 text-center text-sm text-muted-foreground">
-            Don&apos;t have an account?{' '}
-            <Link
-              href="/register"
-              className="font-medium text-primary underline-offset-4 hover:underline"
-            >
-              Sign up
-            </Link>
-          </p>
-        </CardContent>
-      </Card>
-    </div>
+    <AuthSheet
+      eyebrow="Welcome back"
+      title={
+        <>
+          Pick up
+          <br />
+          the tab.
+        </>
+      }
+      sub="Your people, your balances, and every open tab — right where you left them."
+      sheetNo="Form / 01"
+    >
+      <form onSubmit={handleSubmit} noValidate className="grid gap-3">
+        <div className="grid gap-1.5">
+          <Label htmlFor="email">Email</Label>
+          <Input
+            id="email"
+            name="email"
+            type="email"
+            required
+            autoComplete="email"
+            placeholder="you@stewards.app"
+            className="h-11"
+            aria-invalid={errors.email ? true : undefined}
+            aria-describedby={errors.email ? 'email-error' : undefined}
+          />
+          <FormError id="email-error" message={errors.email} />
+        </div>
+
+        <div className="grid gap-1.5">
+          <Label htmlFor="password">Password</Label>
+          <PasswordInput
+            id="password"
+            name="password"
+            required
+            minLength={6}
+            autoComplete="current-password"
+            className="h-11"
+            aria-invalid={errors.password ? true : undefined}
+            aria-describedby={errors.password ? 'password-error' : undefined}
+          />
+          <FormError id="password-error" message={errors.password} />
+        </div>
+
+        <FormError message={state?.error} className="text-[12px]" />
+
+        <Button type="submit" disabled={pending} className="h-12 w-full text-[13px]">
+          {pending ? 'Signing in…' : 'Sign in'}
+        </Button>
+      </form>
+
+      <p className="mt-3.5 text-center text-[12px] leading-[1.5] text-ink-muted">
+        New here?{' '}
+        <Link
+          href="/register"
+          className="font-medium text-cobalt underline underline-offset-4 hover:text-cobalt-deep"
+        >
+          Open a tab
+        </Link>
+      </p>
+
+      <p className="mt-4 flex items-start gap-[7px] border-t border-line pt-[13px] text-[10.5px] leading-[1.5] text-ink-muted">
+        <Lock aria-hidden className="mt-px size-3 shrink-0" />
+        Email confirmation keeps the ledger yours.
+      </p>
+    </AuthSheet>
   );
 }
 
