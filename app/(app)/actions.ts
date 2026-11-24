@@ -19,6 +19,7 @@ import { createServerClient } from '@/lib/supabase';
 import { type Currency, validateCurrency } from '@/lib/currencies';
 import { isFutureExpenseDate, parseExpenseDate } from '@/lib/expense-date';
 import { fetchExchangeRate } from '@/lib/rates';
+import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
 import { validatePhone } from '@/lib/auth-validation';
 import { addContact } from '@/lib/users';
 import { EMAIL_RE } from '@/lib/auth-validation';
@@ -80,10 +81,8 @@ export async function createExpense(_prev: unknown, formData: FormData) {
     if (!group) {
       return { error: 'Group not found.' };
     }
-    if (group.archivedAt) {
-      return { error: 'This group is archived. Unarchive it to add expenses.' };
-    }
-    // Group expenses split among the whole group.
+    // Group expenses split among the whole group. Archive is re-checked under
+    // the row lock in the write transaction below.
     finalParticipantIds = group.members.map((m) => m.userId);
   } else {
     const participantIds = (formData.getAll('participantId') as string[]).filter(Boolean);
@@ -160,8 +159,19 @@ export async function createExpense(_prev: unknown, formData: FormData) {
   // from an existing payment, so the projection is rebuilt in the same
   // transaction that created it. A ten-member group rebuilds ten pairs against
   // a remote pooled database, so the default 5s budget is not enough.
-  await db.$transaction(
+  const result = await db.$transaction(
     async (tx) => {
+      if (groupId) {
+        const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+        if (!locked.ok) return locked;
+        if (locked.group.archivedAt) {
+          return {
+            ok: false as const,
+            error: 'This group is archived. Unarchive it to add expenses.',
+          };
+        }
+      }
+
       const expense = await tx.expense.create({
         data: {
           groupId,
@@ -180,9 +190,11 @@ export async function createExpense(_prev: unknown, formData: FormData) {
       for (const [userAId, userBId] of affectedPairsForExpense(expense)) {
         await rebuildPairAllocations(tx, userAId, userBId);
       }
+      return { ok: true as const };
     },
     { timeout: 20_000 },
   );
+  if (!result.ok) return { error: result.error };
 
   revalidatePath('/dashboard');
   revalidatePath('/people');
@@ -235,48 +247,40 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
 
   const groupId = formData.get('groupId') as string;
 
-  const group = await db.group.findFirst({
-    where: { id: groupId, deletedAt: null, members: { some: { userId: user.id } } },
-    include: {
-      // Every active expense, not only the unsettled ones the guard needs:
-      // deleting the group makes all of them inactive, which reshapes every pair
-      // they imply, so all of them have to be rebuilt.
-      expenses: {
-        where: { deletedAt: null },
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+      if (locked.group.archivedAt) {
+        return { ok: false as const, error: 'Unarchive this group to delete it.' };
+      }
+
+      // Read the deletion guard after the group lock: a concurrent expense write
+      // either commits first (and is visible here) or rejects after this delete.
+      const expenses = await tx.expense.findMany({
+        where: { groupId, deletedAt: null },
         select: {
           paidById: true,
           // `amount`/`settledAt` are only for the guard: the payer's own split
           // carries `settledAt: null` forever and is not a debt.
           splits: { select: { userId: true, settledAt: true, amount: true } },
         },
-      },
-    },
-  });
+      });
 
-  if (!group) {
-    return { error: 'Group not found.' };
-  }
-  if (group.archivedAt) {
-    return { error: 'Unarchive this group to delete it.' };
-  }
+      // Same meaning as `GroupSummary.unsettledCount` in `listGroups`: an expense is
+      // unsettled when someone other than the payer still owes an open, non-zero
+      // share. A legacy non-zero self-split is ignored rather than wedging deletion.
+      const hasUnsettled = expenses.some((expense) =>
+        expense.splits.some(
+          (split) =>
+            split.userId !== expense.paidById && split.settledAt === null && split.amount.gt(0),
+        ),
+      );
+      if (hasUnsettled) {
+        return { ok: false as const, error: 'Settle all expenses before deleting this group.' };
+      }
 
-  // Same meaning as `GroupSummary.unsettledCount` in `listGroups`: an expense is
-  // unsettled when someone other than the payer still owes an open, non-zero
-  // share. A legacy non-zero self-split is ignored rather than wedging deletion.
-  const hasUnsettled = group.expenses.some((expense) =>
-    expense.splits.some(
-      (split) =>
-        split.userId !== expense.paidById && split.settledAt === null && split.amount.gt(0),
-    ),
-  );
-  if (hasUnsettled) {
-    return { error: 'Settle all expenses before deleting this group.' };
-  }
-
-  const pairs = affectedPairsForExpenses(group.expenses);
-
-  await db.$transaction(
-    async (tx) => {
+      const pairs = affectedPairsForExpenses(expenses);
       await tx.group.update({
         where: { id: groupId },
         data: { deletedAt: new Date() },
@@ -287,9 +291,11 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
       for (const [userAId, userBId] of pairs) {
         await rebuildPairAllocations(tx, userAId, userBId);
       }
+      return { ok: true as const };
     },
     { timeout: 20_000 },
   );
+  if (!result.ok) return { error: result.error };
 
   revalidatePath('/people');
   revalidatePath('/dashboard');
@@ -312,7 +318,6 @@ export async function deleteExpense(_prev: unknown, formData: FormData) {
     select: {
       groupId: true,
       paidById: true,
-      group: { select: { archivedAt: true } },
       splits: { select: { userId: true } },
     },
   });
@@ -321,15 +326,22 @@ export async function deleteExpense(_prev: unknown, formData: FormData) {
     return { error: 'Expense not found.' };
   }
 
-  if (expense.group?.archivedAt) {
-    return { error: 'This group is archived. Unarchive it to delete expenses.' };
-  }
-
   // Pairs first, mutation second: the rebuild must see the expense as deleted.
   const pairs = affectedPairsForExpense(expense);
 
-  await db.$transaction(
+  const result = await db.$transaction(
     async (tx) => {
+      if (expense.groupId) {
+        const locked = await lockGroupForWrite(tx, expense.groupId);
+        if (!locked.ok) return locked;
+        if (locked.group.archivedAt) {
+          return {
+            ok: false as const,
+            error: 'This group is archived. Unarchive it to delete expenses.',
+          };
+        }
+      }
+
       // Soft delete only: the ledger can be corrected later, and the splits stay
       // behind so the rebuild can release what this pair was holding.
       await tx.expense.update({
@@ -340,9 +352,11 @@ export async function deleteExpense(_prev: unknown, formData: FormData) {
       for (const [userAId, userBId] of pairs) {
         await rebuildPairAllocations(tx, userAId, userBId);
       }
+      return { ok: true as const };
     },
     { timeout: 20_000 },
   );
+  if (!result.ok) return { error: result.error };
 
   revalidatePath('/dashboard');
   revalidatePath('/people');
@@ -1110,15 +1124,11 @@ export async function editExpense(_prev: unknown, formData: FormData) {
       deletedAt: null,
       OR: [{ paidById: user.id }, { splits: { some: { userId: user.id } } }],
     },
-    include: { splits: { select: { userId: true } }, group: { select: { archivedAt: true } } },
+    include: { splits: { select: { userId: true } } },
   });
 
   if (!expense) {
     return { error: 'Expense not found.' };
-  }
-
-  if (expense.group?.archivedAt) {
-    return { error: 'This group is archived. Unarchive it to edit expenses.' };
   }
 
   // TODO: participants are intentionally locked to the expense's original split
@@ -1166,8 +1176,19 @@ export async function editExpense(_prev: unknown, formData: FormData) {
   ]);
 
   // One rebuild per pair, same remote-pooled-database budget as `createExpense`.
-  await db.$transaction(
+  const result = await db.$transaction(
     async (tx) => {
+      if (expense.groupId) {
+        const locked = await lockGroupForWrite(tx, expense.groupId);
+        if (!locked.ok) return locked;
+        if (locked.group.archivedAt) {
+          return {
+            ok: false as const,
+            error: 'This group is archived. Unarchive it to edit expenses.',
+          };
+        }
+      }
+
       await tx.expense.update({
         where: { id: expenseId },
         data: { paidById: payerId, amount, note, occurredAt },
@@ -1196,9 +1217,11 @@ export async function editExpense(_prev: unknown, formData: FormData) {
       for (const [userAId, userBId] of pairs) {
         await rebuildPairAllocations(tx, userAId, userBId);
       }
+      return { ok: true as const };
     },
     { timeout: 20_000 },
   );
+  if (!result.ok) return { error: result.error };
 
   revalidatePath('/dashboard');
   revalidatePath('/people');
@@ -1207,15 +1230,6 @@ export async function editExpense(_prev: unknown, formData: FormData) {
   }
 
   redirect('/dashboard');
-}
-
-/** A live group the viewer belongs to; every group-settings write shares this gate. */
-async function groupForMember(groupId: string, userId: string) {
-  if (!groupId) return null;
-  return db.group.findFirst({
-    where: { id: groupId, deletedAt: null, members: { some: { userId } } },
-    select: { id: true, name: true, archivedAt: true },
-  });
 }
 
 /** Group name and archive state show up on every ledger surface. */
@@ -1260,17 +1274,22 @@ export async function renameGroup(_prev: unknown, formData: FormData) {
     return { error: 'Enter a group name.' };
   }
 
-  const group = await groupForMember(groupId, user.id);
-  if (!group) {
-    return { error: 'Group not found.' };
-  }
-  if (group.archivedAt) {
-    return { error: 'Unarchive this group to rename it.' };
-  }
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+      if (locked.group.archivedAt) {
+        return { ok: false as const, error: 'Unarchive this group to rename it.' };
+      }
 
-  await db.group.update({ where: { id: group.id }, data: { name } });
+      await tx.group.update({ where: { id: groupId }, data: { name } });
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
 
-  revalidateGroupPaths(group.id);
+  revalidateGroupPaths(groupId);
   return {};
 }
 
@@ -1280,16 +1299,22 @@ export async function archiveGroup(_prev: unknown, formData: FormData) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
 
-  const group = await groupForMember((formData.get('groupId') as string) || '', user.id);
-  if (!group) {
-    return { error: 'Group not found.' };
-  }
+  const groupId = (formData.get('groupId') as string) || '';
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
 
-  if (!group.archivedAt) {
-    await db.group.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
-  }
+      if (!locked.group.archivedAt) {
+        await tx.group.update({ where: { id: groupId }, data: { archivedAt: new Date() } });
+      }
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
 
-  revalidateGroupPaths(group.id);
+  revalidateGroupPaths(groupId);
   return {};
 }
 
@@ -1297,16 +1322,22 @@ export async function unarchiveGroup(_prev: unknown, formData: FormData) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
 
-  const group = await groupForMember((formData.get('groupId') as string) || '', user.id);
-  if (!group) {
-    return { error: 'Group not found.' };
-  }
+  const groupId = (formData.get('groupId') as string) || '';
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
 
-  if (group.archivedAt) {
-    await db.group.update({ where: { id: group.id }, data: { archivedAt: null } });
-  }
+      if (locked.group.archivedAt) {
+        await tx.group.update({ where: { id: groupId }, data: { archivedAt: null } });
+      }
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
 
-  revalidateGroupPaths(group.id);
+  revalidateGroupPaths(groupId);
   return {};
 }
 
@@ -1318,42 +1349,48 @@ export async function inviteToGroup(_prev: unknown, formData: FormData) {
   const email = ((formData.get('email') as string) ?? '').trim().toLowerCase();
 
   if (!groupId) return { error: 'Group not found.' };
-
-  const group = await groupForMember(groupId, user.id);
-  if (!group) {
-    return { error: 'Group not found.' };
-  }
-  if (group.archivedAt) {
-    return { error: 'This group is archived. Unarchive it to invite people.' };
-  }
-
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return { error: 'Enter a valid email.' };
   }
-
   if (email === user.email) {
     return { error: "You can't invite yourself." };
   }
 
-  const existingMember = await db.groupMember.findFirst({
-    where: { groupId, user: { email, deletedAt: null } },
-    select: { id: true },
-  });
-  if (existingMember) {
-    return { error: 'Already a member of this group.' };
-  }
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+      if (locked.group.archivedAt) {
+        return {
+          ok: false as const,
+          error: 'This group is archived. Unarchive it to invite people.',
+        };
+      }
 
-  const existingInvite = await db.groupInvite.findFirst({
-    where: { groupId, email },
-    select: { id: true },
-  });
-  if (existingInvite) {
-    return { error: 'Already invited.' };
-  }
+      const existingMember = await tx.groupMember.findFirst({
+        where: { groupId, user: { email, deletedAt: null } },
+        select: { id: true },
+      });
+      if (existingMember) {
+        return { ok: false as const, error: 'Already a member of this group.' };
+      }
 
-  await db.groupInvite.create({
-    data: { groupId, email, inviterId: user.id },
-  });
+      const existingInvite = await tx.groupInvite.findFirst({
+        where: { groupId, email },
+        select: { id: true },
+      });
+      if (existingInvite) {
+        return { ok: false as const, error: 'Already invited.' };
+      }
+
+      await tx.groupInvite.create({
+        data: { groupId, email, inviterId: user.id },
+      });
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
 
   await resolveInvitesForEmail(email);
 
@@ -1370,20 +1407,28 @@ export async function cancelInvite(_prev: unknown, formData: FormData) {
 
   if (!groupId || !inviteId) return { error: 'Invite not found.' };
 
-  const group = await db.group.findFirst({
-    where: { id: groupId, deletedAt: null, members: { some: { userId: user.id } } },
-    select: { id: true },
-  });
-  if (!group) {
-    return { error: 'Group not found.' };
-  }
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+      if (locked.group.archivedAt) {
+        return {
+          ok: false as const,
+          error: 'This group is archived. Unarchive it to cancel invites.',
+        };
+      }
 
-  const result = await db.groupInvite.deleteMany({
-    where: { id: inviteId, groupId, status: 'pending' },
-  });
-  if (result.count === 0) {
-    return { error: 'Invite not found.' };
-  }
+      const deleted = await tx.groupInvite.deleteMany({
+        where: { id: inviteId, groupId, status: 'pending' },
+      });
+      if (deleted.count === 0) {
+        return { ok: false as const, error: 'Invite not found.' };
+      }
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
 
   revalidatePath(`/people/${groupId}`);
 }

@@ -25,11 +25,16 @@ export default async function EditExpensePage({ params }: { params: Promise<{ id
     },
     include: {
       splits: { include: { user: { select: { id: true, name: true } } } },
+      group: { select: { archivedAt: true } },
     },
   });
 
   if (!expense) {
     notFound();
+  }
+
+  if (expense.groupId && expense.group?.archivedAt) {
+    redirect(`/people/${expense.groupId}`);
   }
 
   const [groups, users] = await Promise.all([listGroups(user.id), listUsersForDirect(user.id)]);
@@ -61,7 +66,7 @@ export default async function EditExpensePage({ params }: { params: Promise<{ id
       />
       <div className="mt-8">
         <AddExpenseForm
-          groups={groups}
+          groups={groups.filter((group) => !group.archived)}
           users={users}
           currentUserId={user.id}
           initialExpense={initialExpense}

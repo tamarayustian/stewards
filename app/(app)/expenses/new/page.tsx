@@ -36,7 +36,7 @@ export default async function AddExpensePage({
       />
       <div className="mt-8">
         <AddExpenseForm
-          groups={groups}
+          groups={groups.filter((group) => !group.archived)}
           users={users}
           currentUserId={user.id}
           homeCurrency={homeCurrency}
