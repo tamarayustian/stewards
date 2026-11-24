@@ -4,6 +4,7 @@ import { redirect } from 'next/navigation';
 import { deleteGroup, removeContact } from '@/app/(app)/actions';
 import { BalanceStrip } from '@/components/balance-strip';
 import { ConfirmAction } from '@/components/confirm-action';
+import { FirstRun } from '@/components/first-run';
 import { GroupForm } from '@/components/group-form';
 import { InviteFriend } from '@/components/invite-friend';
 import { Money } from '@/components/money';
@@ -37,6 +38,44 @@ export default async function GroupsPage() {
 
   const currency = profile?.currency ?? 'HKD';
   const pairById = new Map(pairOverview.pairs.map((pair) => [pair.counterparty.id, pair]));
+
+  if (groups.length === 0 && contacts.length === 0) {
+    return (
+      <div>
+        <PageHead
+          eyebrow={`People · ${formatMonthYear(new Date())}`}
+          title="The people on the tab."
+          sub="Groups and people you split expenses with."
+          meta={`${currency} · base`}
+          actions={<GroupForm />}
+        />
+
+        <FirstRun
+          className="mt-7"
+          label="contacts on the books"
+          title="No contacts yet."
+          description="Add the first person and the tab starts working — who paid, who shared, and what is still open."
+          steps={[
+            { title: 'Add a name', detail: 'Email is optional.' },
+            { title: 'Add an expense', detail: 'Pick who shared it.' },
+            { title: 'Settle up', detail: 'One honest number.' },
+          ]}
+          note="No account needed. They can settle from a link."
+          actions={
+            <div className="grid w-full gap-6 sm:grid-cols-2 min-[980px]:max-w-[620px]">
+              <PeopleForm />
+              <div>
+                <p className="eyebrow">Invite by link</p>
+                <div className="mt-3">
+                  <InviteFriend bare />
+                </div>
+              </div>
+            </div>
+          }
+        />
+      </div>
+    );
+  }
 
   return (
     <div>

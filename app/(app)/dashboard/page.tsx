@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 
 import { ActivityFeed } from '@/components/activity-feed';
 import { BalanceStrip } from '@/components/balance-strip';
+import { FirstRun } from '@/components/first-run';
 import { FriendJoinedNotice } from '@/components/friend-joined-notice';
 import { GroupJoinedNotice } from '@/components/group-joined-notice';
 import { Money } from '@/components/money';
@@ -63,9 +64,11 @@ export default async function DashboardPage({
         sub="Everything you owe and everything owed to you, in one place."
         meta={month}
         actions={
-          <Button nativeButton={false} render={<Link href="/expenses/new?from=/dashboard" />}>
-            New expense
-          </Button>
+          hasActivity ? (
+            <Button nativeButton={false} render={<Link href="/expenses/new?from=/dashboard" />}>
+              New expense
+            </Button>
+          ) : undefined
         }
       />
 
@@ -81,78 +84,119 @@ export default async function DashboardPage({
         ),
       )}
 
-      <BalanceStrip
-        items={[
-          {
-            label: 'To collect',
-            tone: 'hot',
-            value: <Money amount={balances.youAreOwed} currency={userCurrency} />,
-            detail: `across ${balances.owedCount} ${balances.owedCount === 1 ? 'expense' : 'expenses'}`,
-          },
-          {
-            label: 'You owe',
-            value: <Money amount={balances.youOwe} currency={userCurrency} />,
-            detail: `across ${balances.unsettledCount} ${balances.unsettledCount === 1 ? 'expense' : 'expenses'}`,
-          },
-          {
-            label: 'Net position',
-            value: <Money amount={net} currency={userCurrency} />,
-            detail: allSquare ? 'All square.' : 'If everyone settles today',
-          },
-        ]}
-      />
-
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_296px]">
-        <div>
-          <SectionLine
-            title="Recent expenses"
-            action={
-              hasActivity ? (
-                <Link
-                  href="/expenses?view=feed"
-                  className="font-mono text-[10px] uppercase tracking-[0.12em] text-cobalt underline-offset-4 hover:underline"
-                >
-                  All {expenseCount} expenses →
-                </Link>
-              ) : undefined
-            }
+      {hasActivity ? (
+        <>
+          <BalanceStrip
+            items={[
+              {
+                label: 'To collect',
+                tone: 'hot',
+                value: <Money amount={balances.youAreOwed} currency={userCurrency} />,
+                detail: `across ${balances.owedCount} ${balances.owedCount === 1 ? 'expense' : 'expenses'}`,
+              },
+              {
+                label: 'You owe',
+                value: <Money amount={balances.youOwe} currency={userCurrency} />,
+                detail: `across ${balances.unsettledCount} ${balances.unsettledCount === 1 ? 'expense' : 'expenses'}`,
+              },
+              {
+                label: 'Net position',
+                value: <Money amount={net} currency={userCurrency} />,
+                detail: allSquare ? 'All square.' : 'If everyone settles today',
+              },
+            ]}
           />
-          <ActivityFeed
-            items={activity}
-            filter={filter}
-            variant="dashboard"
-            showFilters={hasActivity}
-            emptyAction={
-              <div className="flex flex-col items-center gap-2 sm:flex-row">
-                <Button nativeButton={false} render={<Link href="/expenses/new" />}>
-                  New expense
-                </Button>
-                <Button nativeButton={false} render={<Link href="/settings" />} variant="outline">
-                  Invite friends
-                </Button>
-              </div>
-            }
-          />
-        </div>
 
-        {(pairs.length > 0 || balances.youOwe.gt(0) || balances.youAreOwed.gt(0)) && (
-          <aside className="flex flex-col gap-6">
-            <TabHolders pairs={pairs} currency={userCurrency} />
-            {balances.youOwe.gt(0) && (
-              <SettleUpCard
-                youOwe={formatMoney(balances.youOwe, userCurrency)}
-                unsettledCount={balances.unsettledCount}
+          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_296px]">
+            <div>
+              <SectionLine
+                title="Recent expenses"
+                action={
+                  <Link
+                    href="/expenses?view=feed"
+                    className="font-mono text-[10px] tracking-[0.12em] text-cobalt uppercase underline-offset-4 hover:underline"
+                  >
+                    All {expenseCount} expenses →
+                  </Link>
+                }
               />
-            )}
-            {balances.youAreOwed.gt(0) && (
-              <RemindCard
-                youAreOwed={formatMoney(balances.youAreOwed, userCurrency)}
-                owedCount={balances.owedCount}
+              <ActivityFeed
+                items={activity}
+                filter={filter}
+                variant="dashboard"
+                showFilters
+                emptyAction={
+                  <div className="flex flex-col items-center gap-2 sm:flex-row">
+                    <Button nativeButton={false} render={<Link href="/expenses/new" />}>
+                      New expense
+                    </Button>
+                    <Button
+                      nativeButton={false}
+                      render={<Link href="/settings" />}
+                      variant="outline"
+                    >
+                      Invite friends
+                    </Button>
+                  </div>
+                }
               />
+            </div>
+
+            {(pairs.length > 0 || balances.youOwe.gt(0) || balances.youAreOwed.gt(0)) && (
+              <aside className="flex flex-col gap-6">
+                <TabHolders pairs={pairs} currency={userCurrency} />
+                {balances.youOwe.gt(0) && (
+                  <SettleUpCard
+                    youOwe={formatMoney(balances.youOwe, userCurrency)}
+                    unsettledCount={balances.unsettledCount}
+                  />
+                )}
+                {balances.youAreOwed.gt(0) && (
+                  <RemindCard
+                    youAreOwed={formatMoney(balances.youAreOwed, userCurrency)}
+                    owedCount={balances.owedCount}
+                  />
+                )}
+              </aside>
             )}
-          </aside>
-        )}
-      </div>
+          </div>
+        </>
+      ) : (
+        <FirstRun
+          label="expenses on record"
+          title="No expenses yet."
+          description="Add the first one and the ledger starts working — who paid, who shared, and what is still open."
+          steps={[
+            {
+              title: 'Add the expense',
+              detail: 'What it was, who paid, the total.',
+            },
+            {
+              title: 'We do the split',
+              detail: "Everyone's share, down to the cent.",
+            },
+            {
+              title: 'Settle once',
+              detail: 'One payment closes the tab.',
+            },
+          ]}
+          actions={
+            <>
+              <Button nativeButton={false} render={<Link href="/expenses/new?from=/dashboard" />}>
+                <span aria-hidden>+</span> Add expense
+              </Button>
+              <Button
+                nativeButton={false}
+                variant="link"
+                className="px-0"
+                render={<Link href="/people" />}
+              >
+                Invite the table
+              </Button>
+            </>
+          }
+        />
+      )}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { ActivityFeed } from '@/components/activity-feed';
 import { BalanceStrip } from '@/components/balance-strip';
 import { ConfirmAction } from '@/components/confirm-action';
 import { CounterpartyActions } from '@/components/counterparty-actions';
+import { FirstRun } from '@/components/first-run';
 import { GroupArchiveForm, GroupSettings } from '@/components/group-settings';
 import { GroupSettlementPlan } from '@/components/group-settlement-plan';
 import { InviteMemberForm } from '@/components/invite-member-form';
@@ -185,17 +186,43 @@ export default async function PersonDetailPage({
               <SectionLine
                 title="Expenses"
                 action={
-                  <Link href="/expenses" className="eyebrow text-cobalt hover:underline">
-                    All expenses →
-                  </Link>
+                  group.expenseCount > 0 ? (
+                    <Link href="/expenses" className="eyebrow text-cobalt hover:underline">
+                      All expenses →
+                    </Link>
+                  ) : undefined
                 }
               />
-              <ActivityFeed
-                items={activity}
-                filter={activeFilter}
-                variant="group"
-                readOnly={isArchived}
-              />
+              {group.expenseCount === 0 ? (
+                <FirstRun
+                  compact
+                  className="mt-3"
+                  label="expenses in this group"
+                  title="No expenses yet."
+                  description="Add the first bill and the group ledger starts working — who paid, who shared, and what is still open."
+                  actions={
+                    !isArchived ? (
+                      <Button
+                        nativeButton={false}
+                        render={
+                          <Link
+                            href={`/expenses/new?groupId=${group.id}&from=/people/${group.id}`}
+                          />
+                        }
+                      >
+                        <span aria-hidden>+</span> Add expense
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              ) : (
+                <ActivityFeed
+                  items={activity}
+                  filter={activeFilter}
+                  variant="group"
+                  readOnly={isArchived}
+                />
+              )}
             </section>
           </div>
 

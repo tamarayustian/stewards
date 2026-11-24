@@ -339,6 +339,7 @@ export type GroupDetail = {
   archivedAt: Date | null;
   members: { id: string; name: string }[];
   invites: GroupInviteSummary[];
+  expenseCount: number;
   unsettledCount: number;
   viewerCurrency: string;
   balances: GroupBalances;
@@ -415,6 +416,7 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
       inviterName: i.inviter.name,
       createdAt: i.createdAt,
     })),
+    expenseCount: group.expenses.length,
     unsettledCount: unsettledCount(group.expenses),
     viewerCurrency,
     balances: summarizeGroupBalances(group.expenses, userId, viewerCurrency),

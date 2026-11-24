@@ -5,6 +5,7 @@ import { ActivityFeed } from '@/components/activity-feed';
 import { BalanceList } from '@/components/balance-list';
 import { BalanceStrip } from '@/components/balance-strip';
 import { ExpensesToolbar } from '@/components/expenses-toolbar';
+import { FirstRun } from '@/components/first-run';
 import { Money } from '@/components/money';
 import { PageHead } from '@/components/page-head';
 import { PillTabs } from '@/components/pill-tabs';
@@ -13,7 +14,7 @@ import { getCurrentUser } from '@/lib/auth';
 import { getPairOverview } from '@/lib/balances';
 import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
-import { getActivityPage, getBalances } from '@/lib/expenses';
+import { getActivityPage, getBalances, hasAnyActivity } from '@/lib/expenses';
 import { parseActivityFilter, parseExpenseGroup, parseExpenseQuery } from '@/lib/expense-search';
 import { formatMonthYear } from '@/lib/dates';
 
@@ -44,9 +45,10 @@ export default async function ActivityPage({
   const group = parseExpenseGroup(params.group);
   const filter = parseActivityFilter(params.filter);
 
-  const [balances, profile] = await Promise.all([
+  const [balances, profile, hasActivity] = await Promise.all([
     getBalances(user.id),
     db.user.findUnique({ where: { id: user.id }, select: { currency: true } }),
+    hasAnyActivity(user.id),
   ]);
   const currency = (profile?.currency ?? 'HKD') as Currency;
   const net = balances.youAreOwed.minus(balances.youOwe);
@@ -57,12 +59,56 @@ export default async function ActivityPage({
       title="Every expense, in order."
       sub="Newest first. Open, settled and everything between."
       actions={
-        <Button nativeButton={false} render={<Link href="/expenses/new?from=/expenses" />}>
-          <span aria-hidden="true">+</span> Split an expense
-        </Button>
+        hasActivity ? (
+          <Button nativeButton={false} render={<Link href="/expenses/new?from=/expenses" />}>
+            <span aria-hidden="true">+</span> Split an expense
+          </Button>
+        ) : undefined
       }
     />
   );
+
+  if (!hasActivity) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <FirstRun
+          label="expenses on this tab"
+          title="No expenses yet."
+          description="Add the first one and the ledger starts working — who paid, who shared, and what is still open."
+          steps={[
+            {
+              title: 'Add the expense',
+              detail: 'What it was, who paid, the total.',
+            },
+            {
+              title: 'We do the split',
+              detail: "Everyone's share, down to the cent.",
+            },
+            {
+              title: 'Settle once',
+              detail: 'One payment closes the tab.',
+            },
+          ]}
+          actions={
+            <>
+              <Button nativeButton={false} render={<Link href="/expenses/new?from=/expenses" />}>
+                <span aria-hidden>+</span> Add expense
+              </Button>
+              <Button
+                nativeButton={false}
+                variant="link"
+                className="px-0"
+                render={<Link href="/people" />}
+              >
+                Invite the table
+              </Button>
+            </>
+          }
+        />
+      </div>
+    );
+  }
 
   const strip = (
     <BalanceStrip
@@ -92,10 +138,13 @@ export default async function ActivityPage({
   );
 
   if (view === 'feed') {
-    const { items, counts, total, group: resolvedGroup, groups } = await getActivityPage(
-      user.id,
-      { q, group, filter },
-    );
+    const {
+      items,
+      counts,
+      total,
+      group: resolvedGroup,
+      groups,
+    } = await getActivityPage(user.id, { q, group, filter });
     const hasScope = q.length > 0 || resolvedGroup !== 'all';
 
     return (
