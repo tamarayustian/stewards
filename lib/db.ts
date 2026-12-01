@@ -15,11 +15,23 @@ const isProduction = process.env.NODE_ENV === 'production';
 // serverless instance small and use the transaction pooler for production.
 const poolMax = Number(process.env.DB_POOL_MAX ?? (isProduction ? 1 : 10));
 
+// Supabase requires TLS; the compose Postgres used for local dev does not serve
+// it, so forcing it would fail every local script and dev server.
+function usesTls(url: string | undefined): boolean {
+  if (!url) return true;
+  try {
+    const host = new URL(url).hostname;
+    return !['localhost', '127.0.0.1', '[::1]'].includes(host);
+  } catch {
+    return true;
+  }
+}
+
 const pool =
   globalForPrisma.pool ??
   new Pool({
     connectionString: process.env.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
+    ssl: usesTls(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : undefined,
     max: poolMax,
     idleTimeoutMillis: isProduction ? 10_000 : 30_000,
     connectionTimeoutMillis: 5_000,
