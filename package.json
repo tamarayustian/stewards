@@ -13,6 +13,7 @@
     "db:backfill": "tsx scripts/backfill-settlements.ts",
     "db:reconcile": "tsx scripts/reconcile-settlements.ts",
     "db:backfill-expense-dates": "tsx scripts/backfill-expense-dates.ts",
+    "db:backfill-group-owners": "tsx scripts/backfill-group-owners.ts",
     "lint": "eslint",
     "test": "vitest run",
     "format": "prettier --write .",

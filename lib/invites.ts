@@ -25,7 +25,9 @@ export async function resolveInvitesForEmail(email: string | null | undefined): 
     invites
       .filter((invite) => !memberGroupIds.has(invite.groupId))
       .map((invite) =>
-        db.groupMember.create({ data: { groupId: invite.groupId, userId: user.id } }),
+        db.groupMember.create({
+          data: { groupId: invite.groupId, userId: user.id, role: 'member' },
+        }),
       ),
   );
 

@@ -7,9 +7,9 @@ type Row = { id: string; archivedAt: Date | null; deletedAt: Date | null };
 const live: Row = { id: 'group-1', archivedAt: null, deletedAt: null };
 const archived: Row = { ...live, archivedAt: new Date('2026-11-01T00:00:00.000Z') };
 
-function transaction(rows: Row[], member = true) {
+function transaction(rows: Row[], member: { role: string } | null = { role: 'member' }) {
   const queryRaw = vi.fn().mockResolvedValue(rows);
-  const findFirst = vi.fn().mockResolvedValue(member ? { id: 'member-1' } : null);
+  const findFirst = vi.fn().mockResolvedValue(member);
   const client = {
     $queryRaw: queryRaw,
     groupMember: { findFirst },
@@ -69,7 +69,7 @@ describe('lockGroupForWrite', () => {
 
 describe('lockGroupForMemberWrite', () => {
   it('rejects a non-member after locking', async () => {
-    const { client, queryRaw, findFirst } = transaction([live], false);
+    const { client, queryRaw, findFirst } = transaction([live], null);
 
     await expect(lockGroupForMemberWrite(client, 'group-1', 'user-1')).resolves.toEqual({
       ok: false,
@@ -79,12 +79,23 @@ describe('lockGroupForMemberWrite', () => {
     expect(findFirst).toHaveBeenCalledTimes(1);
   });
 
-  it('returns the locked group for a member', async () => {
-    const { client } = transaction([live]);
+  it('returns the locked group and member role', async () => {
+    const { client } = transaction([live], { role: 'member' });
 
     await expect(lockGroupForMemberWrite(client, 'group-1', 'user-1')).resolves.toEqual({
       ok: true,
       group: live,
+      role: 'member',
+    });
+  });
+
+  it('returns the owner role so callers can allow management', async () => {
+    const { client } = transaction([live], { role: 'owner' });
+
+    await expect(lockGroupForMemberWrite(client, 'group-1', 'user-1')).resolves.toEqual({
+      ok: true,
+      group: live,
+      role: 'owner',
     });
   });
 });

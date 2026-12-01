@@ -3,6 +3,7 @@ import { Prisma } from '@/lib/generated/prisma/client';
 import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
 import { buildGroupSettlementPlan, type GroupSettlementPlanRow } from '@/lib/group-settlement-plan';
+import { toGroupRole, type GroupRole } from '@/lib/group-roles';
 import { hasOutstandingShare, outstandingDecimal } from '@/lib/outstanding';
 import { buildActivityWhere, type ActivityFilter } from '@/lib/expense-search';
 
@@ -265,7 +266,8 @@ export type GroupSummary = {
   memberCount: number;
   joinedAt: Date;
   unsettledCount: number;
-  members: { id: string; name: string }[];
+  viewerRole: GroupRole;
+  members: { id: string; name: string; role: GroupRole }[];
 };
 
 /**
@@ -317,9 +319,11 @@ export async function listGroups(userId: string): Promise<GroupSummary[]> {
     memberCount: m.group.members.length,
     joinedAt: m.joinedAt,
     unsettledCount: unsettledCount(m.group.expenses),
+    viewerRole: toGroupRole(m.role),
     members: m.group.members.map((member) => ({
       id: member.user.id,
       name: member.user.name,
+      role: toGroupRole(member.role),
     })),
   }));
 }
@@ -337,7 +341,8 @@ export type GroupDetail = {
   name: string;
   description: string | null;
   archivedAt: Date | null;
-  members: { id: string; name: string }[];
+  viewerRole: GroupRole;
+  members: { id: string; name: string; role: GroupRole }[];
   invites: GroupInviteSummary[];
   expenseCount: number;
   unsettledCount: number;
@@ -383,7 +388,12 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
   if (!group) return null;
 
   const viewerCurrency = viewer?.currency ?? 'HKD';
-  const members = group.members.map((m) => ({ id: m.user.id, name: m.user.name }));
+  const viewerMembership = group.members.find((m) => m.userId === userId);
+  const members = group.members.map((m) => ({
+    id: m.user.id,
+    name: m.user.name,
+    role: toGroupRole(m.role),
+  }));
 
   // A split can belong to someone who is no longer on the member list (legacy
   // or merged rows). The plan still owes them a name, so resolve only those ids.
@@ -408,6 +418,7 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     name: group.name,
     description: group.description,
     archivedAt: group.archivedAt,
+    viewerRole: toGroupRole(viewerMembership?.role),
     members,
     invites: group.invites.map((i) => ({
       id: i.id,

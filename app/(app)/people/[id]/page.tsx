@@ -72,17 +72,21 @@ export default async function PersonDetailPage({
               sub={`${group.members.length} member${group.members.length === 1 ? '' : 's'} · ${group.unsettledCount} unsettled expense${group.unsettledCount === 1 ? '' : 's'}`}
               actions={
                 <>
-                  <GroupSettings groupId={group.id} name={group.name} archived={isArchived} />
+                  {group.viewerRole === 'owner' && (
+                    <GroupSettings groupId={group.id} name={group.name} archived={isArchived} />
+                  )}
                   {!isArchived && (
                     <>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        nativeButton={false}
-                        render={<Link href="#invite" />}
-                      >
-                        Invite
-                      </Button>
+                      {group.viewerRole === 'owner' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          nativeButton={false}
+                          render={<Link href="#invite" />}
+                        >
+                          Invite
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         nativeButton={false}
@@ -114,7 +118,9 @@ export default async function PersonDetailPage({
                   ledger stays visible and debts can still be settled.
                 </p>
               </div>
-              <GroupArchiveForm groupId={group.id} archived className="shrink-0" />
+              {group.viewerRole === 'owner' && (
+                <GroupArchiveForm groupId={group.id} archived className="shrink-0" />
+              )}
             </div>
           )}
         </div>
@@ -163,7 +169,13 @@ export default async function PersonDetailPage({
                       </span>
                     </div>
                     <span className="hidden text-[11px] text-ink-muted sm:block">
-                      {member.id === user.id ? 'You' : 'Member'}
+                      {member.role === 'owner'
+                        ? member.id === user.id
+                          ? 'You · Owner'
+                          : 'Owner'
+                        : member.id === user.id
+                          ? 'You'
+                          : 'Member'}
                     </span>
                     <span
                       className={`text-right text-[13px] ${
@@ -247,69 +259,74 @@ export default async function PersonDetailPage({
               </dl>
             </section>
 
-            <section id="invite" className="scroll-mt-6 border-t-2 border-ink pt-3">
-              <h2 className="eyebrow text-cobalt">Invite</h2>
-              {isArchived ? (
-                <p className="mt-3 text-[12px] leading-relaxed text-body">
-                  Invites are paused while this group is archived. Unarchive it to invite someone.
+            {group.viewerRole === 'owner' && (
+              <section id="invite" className="scroll-mt-6 border-t-2 border-ink pt-3">
+                <h2 className="eyebrow text-cobalt">Invite</h2>
+                {isArchived ? (
+                  <p className="mt-3 text-[12px] leading-relaxed text-body">
+                    Invites are paused while this group is archived. Unarchive it to invite someone.
+                  </p>
+                ) : (
+                  <div className="mt-4">
+                    <InviteMemberForm groupId={group.id} />
+                  </div>
+                )}
+                {group.invites.length > 0 && (
+                  <ul className="mt-4 divide-y divide-line border-t border-line">
+                    {group.invites.map((invite) => {
+                      const isJoined = invite.status === 'joined';
+                      return (
+                        <li
+                          key={invite.id}
+                          className="flex items-center justify-between gap-3 py-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-[13px] font-medium text-ink">
+                              {invite.email}
+                            </p>
+                            <p className="text-[10.5px] text-ink-muted">
+                              Invited by {invite.inviterName}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <StatePill tone={isJoined ? 'settled' : 'pending'}>
+                              {isJoined ? 'Joined' : 'Pending'}
+                            </StatePill>
+                            {!isJoined && !isArchived && (
+                              <ConfirmAction
+                                action={cancelInvite}
+                                fields={[
+                                  { name: 'inviteId', value: invite.id },
+                                  { name: 'groupId', value: group.id },
+                                ]}
+                                title="Cancel invite"
+                                description="Cancel this invite? The person won't be able to join the group."
+                                confirmLabel="Cancel invite"
+                                pendingLabel="Cancelling…"
+                                cancelLabel="Keep invite"
+                                trigger={
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 px-2 text-rust"
+                                  >
+                                    Cancel
+                                  </Button>
+                                }
+                              />
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+                <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
+                  Pending invites stay visible to members until the address joins.
                 </p>
-              ) : (
-                <div className="mt-4">
-                  <InviteMemberForm groupId={group.id} />
-                </div>
-              )}
-              {group.invites.length > 0 && (
-                <ul className="mt-4 divide-y divide-line border-t border-line">
-                  {group.invites.map((invite) => {
-                    const isJoined = invite.status === 'joined';
-                    return (
-                      <li key={invite.id} className="flex items-center justify-between gap-3 py-3">
-                        <div className="min-w-0">
-                          <p className="truncate text-[13px] font-medium text-ink">
-                            {invite.email}
-                          </p>
-                          <p className="text-[10.5px] text-ink-muted">
-                            Invited by {invite.inviterName}
-                          </p>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <StatePill tone={isJoined ? 'settled' : 'pending'}>
-                            {isJoined ? 'Joined' : 'Pending'}
-                          </StatePill>
-                          {!isJoined && !isArchived && (
-                            <ConfirmAction
-                              action={cancelInvite}
-                              fields={[
-                                { name: 'inviteId', value: invite.id },
-                                { name: 'groupId', value: group.id },
-                              ]}
-                              title="Cancel invite"
-                              description="Cancel this invite? The person won't be able to join the group."
-                              confirmLabel="Cancel invite"
-                              pendingLabel="Cancelling…"
-                              cancelLabel="Keep invite"
-                              trigger={
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-7 px-2 text-rust"
-                                >
-                                  Cancel
-                                </Button>
-                              }
-                            />
-                          )}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
-                Pending invites stay visible to members until the address joins.
-              </p>
-            </section>
+              </section>
+            )}
           </aside>
         </div>
       </div>

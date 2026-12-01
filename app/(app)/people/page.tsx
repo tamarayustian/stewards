@@ -139,45 +139,56 @@ export default async function GroupsPage() {
                       </p>
                     </Link>
                     <div className="flex shrink-0 items-center gap-2">
-                      {group.unsettledCount > 0 && (
-                        <span
-                          className="hidden text-[10.5px] text-ink-muted sm:inline"
-                          title="Settle all expenses before deleting this group."
-                        >
-                          Settle all expenses before deleting this group.
-                        </span>
-                      )}
                       <Link
                         href={`/people/${group.id}`}
                         className="text-[10px] font-medium tracking-[0.12em] text-cobalt uppercase underline-offset-4 hover:underline"
                       >
                         Open group
                       </Link>
-                      <ConfirmAction
-                        action={deleteGroup}
-                        fields={[{ name: 'groupId', value: group.id }]}
-                        title="Delete this group?"
-                        description="The group and its expenses will be hidden from everyone."
-                        confirmLabel="Delete"
-                        pendingLabel="Deleting…"
-                        trigger={
-                          <Button
-                            variant="destructive"
-                            size="sm"
-                            disabled={group.unsettledCount > 0 || group.archived}
-                            aria-disabled={group.unsettledCount > 0 || group.archived}
-                            title={
-                              group.archived
-                                ? 'Unarchive this group to delete it.'
-                                : group.unsettledCount > 0
-                                  ? 'Settle all expenses before deleting this group.'
-                                  : undefined
+                      {group.viewerRole === 'owner' ? (
+                        <>
+                          {group.unsettledCount > 0 && (
+                            <span
+                              className="hidden text-[10.5px] text-ink-muted sm:inline"
+                              title="Settle all expenses before deleting this group."
+                            >
+                              Settle all expenses before deleting this group.
+                            </span>
+                          )}
+                          <ConfirmAction
+                            action={deleteGroup}
+                            fields={[{ name: 'groupId', value: group.id }]}
+                            title="Delete this group?"
+                            description="The group and its expenses will be hidden from everyone."
+                            confirmLabel="Delete"
+                            pendingLabel="Deleting…"
+                            trigger={
+                              <Button
+                                variant="destructive"
+                                size="sm"
+                                disabled={group.unsettledCount > 0 || group.archived}
+                                aria-disabled={group.unsettledCount > 0 || group.archived}
+                                title={
+                                  group.archived
+                                    ? 'Unarchive this group to delete it.'
+                                    : group.unsettledCount > 0
+                                      ? 'Settle all expenses before deleting this group.'
+                                      : undefined
+                                }
+                              >
+                                Delete
+                              </Button>
                             }
-                          >
-                            Delete
-                          </Button>
-                        }
-                      />
+                          />
+                        </>
+                      ) : (
+                        <span
+                          className="text-[10px] tracking-[0.12em] text-ink-muted uppercase"
+                          title="Only the group owner can delete this group."
+                        >
+                          Member
+                        </span>
+                      )}
                     </div>
                   </div>
                 ))}

@@ -20,6 +20,7 @@ import { type Currency, validateCurrency } from '@/lib/currencies';
 import { isFutureExpenseDate, parseExpenseDate } from '@/lib/expense-date';
 import { fetchExchangeRate } from '@/lib/rates';
 import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
+import { canManageGroup } from '@/lib/group-roles';
 import { validatePhone } from '@/lib/auth-validation';
 import { addContact } from '@/lib/users';
 import { EMAIL_RE } from '@/lib/auth-validation';
@@ -42,6 +43,11 @@ function payerShare(
   payerId: string,
 ): Prisma.Decimal {
   return splits.find((split) => split.userId === payerId)?.amount ?? new Prisma.Decimal(0);
+}
+
+/** One wording for every owner-only rejection, so the UI can surface it verbatim. */
+function ownerOnly(action: string) {
+  return { ok: false as const, error: `Only the group owner can ${action}.` };
 }
 
 export async function createExpense(_prev: unknown, formData: FormData) {
@@ -251,6 +257,7 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
     async (tx) => {
       const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
       if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('delete this group');
       if (locked.group.archivedAt) {
         return { ok: false as const, error: 'Unarchive this group to delete it.' };
       }
@@ -1255,7 +1262,7 @@ export async function createGroup(_prev: unknown, formData: FormData) {
     data: {
       name,
       description,
-      members: { create: { userId: user.id } },
+      members: { create: { userId: user.id, role: 'owner' } },
     },
   });
 
@@ -1278,6 +1285,7 @@ export async function renameGroup(_prev: unknown, formData: FormData) {
     async (tx) => {
       const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
       if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('rename this group');
       if (locked.group.archivedAt) {
         return { ok: false as const, error: 'Unarchive this group to rename it.' };
       }
@@ -1304,6 +1312,7 @@ export async function archiveGroup(_prev: unknown, formData: FormData) {
     async (tx) => {
       const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
       if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('archive this group');
 
       if (!locked.group.archivedAt) {
         await tx.group.update({ where: { id: groupId }, data: { archivedAt: new Date() } });
@@ -1327,6 +1336,7 @@ export async function unarchiveGroup(_prev: unknown, formData: FormData) {
     async (tx) => {
       const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
       if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('unarchive this group');
 
       if (locked.group.archivedAt) {
         await tx.group.update({ where: { id: groupId }, data: { archivedAt: null } });
@@ -1360,6 +1370,7 @@ export async function inviteToGroup(_prev: unknown, formData: FormData) {
     async (tx) => {
       const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
       if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('invite people');
       if (locked.group.archivedAt) {
         return {
           ok: false as const,
@@ -1411,6 +1422,7 @@ export async function cancelInvite(_prev: unknown, formData: FormData) {
     async (tx) => {
       const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
       if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('cancel invites');
       if (locked.group.archivedAt) {
         return {
           ok: false as const,
