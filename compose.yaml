@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: stewards-dev-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: stewards
+      POSTGRES_DB: stewards_dev
+    ports:
+      - '55432:5432'
+    volumes:
+      - stewards-dev-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d stewards_dev']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  stewards-dev-db:

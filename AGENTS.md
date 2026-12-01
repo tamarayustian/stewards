@@ -153,3 +153,9 @@ Never write vague messages like "update", "fix stuff", "changes" or "wip".
 
 - Privacy Policy and Terms & Conditions are public at `/privacy` and `/terms` (linked in footer).
 - For a solo public deployment: policies should reflect actual data (Supabase auth+DB, Vercel hosting, contacts shared between users, reminders, soft deletes). Keep them accurate over time.
+
+## Database connections
+
+- **Production Vercel** uses Supabase's **transaction pooler** (port 6543) in `DATABASE_URL` with `?pgbouncer=true&connection_limit=1`; keep `DIRECT_URL` (session/direct, port 5432) for Prisma CLI and migrations. Set `DB_POOL_MAX=1` in production.
+- **Local dev** uses `compose.yaml` + `.env.local` (Postgres 17 on `127.0.0.1:55432`, database `stewards_dev`). Run `pnpm db:dev:up`, `pnpm db:dev:push`, `pnpm db:dev:down`. Never point local dev at production.
+- The free-tier Supabase session pool is capped at **15 clients project-wide**. Local dev sharing production exhausted it (`EMAXCONNSESSION`) and caused runtime 500s. Keep local, preview, and production on separate databases/poolers.

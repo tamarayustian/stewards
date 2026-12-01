@@ -16,7 +16,11 @@
     "lint": "eslint",
     "test": "vitest run",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "db:dev:up": "docker compose up -d db",
+    "db:dev:down": "docker compose down",
+    "db:dev:push": "DATABASE_URL=postgresql://postgres:stewards@127.0.0.1:55432/stewards_dev prisma db push",
+    "db:dev:studio": "DATABASE_URL=postgresql://postgres:stewards@127.0.0.1:55432/stewards_dev prisma studio"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",
