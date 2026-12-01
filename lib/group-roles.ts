@@ -18,3 +18,15 @@ export function canManageGroup(role: string | null | undefined): boolean {
 export function canInvite(role: string | null | undefined): boolean {
   return canManageGroup(role);
 }
+
+/**
+ * The role a merged membership keeps. Claiming a ghost collapses two
+ * memberships of one group into one, and dropping the ghost's row must never
+ * demote the group: owner wins whichever side held it.
+ */
+export function mergeGroupRoles(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): GroupRole {
+  return canManageGroup(a) || canManageGroup(b) ? 'owner' : 'member';
+}

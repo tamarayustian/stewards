@@ -1,5 +1,6 @@
 import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
+import { mergeGroupRoles, toGroupRole } from '@/lib/group-roles';
 import { affectedPairsForExpenses, mergeAffectedPairs } from '@/lib/settlement-pairs';
 import { rebuildPairAllocations, toCents } from '@/lib/settlements';
 
@@ -231,20 +232,33 @@ export async function mergeGhostIntoUser(
 
   const ghostMemberships = await tx.groupMember.findMany({
     where: { userId: ghostId },
-    select: { id: true, groupId: true },
+    select: { id: true, groupId: true, role: true },
   });
   if (ghostMemberships.length > 0) {
     const targetMemberships = await tx.groupMember.findMany({
       where: { userId: targetUserId, groupId: { in: ghostMemberships.map((m) => m.groupId) } },
-      select: { groupId: true },
+      select: { id: true, groupId: true, role: true },
     });
-    const occupied = new Set(targetMemberships.map((m) => m.groupId));
+    const targetsByGroup = new Map(targetMemberships.map((m) => [m.groupId, m]));
     const decisions = decideRepoints(
       ghostMemberships.map((m) => ({ id: m.id, key: m.groupId })),
-      occupied,
+      new Set(targetMemberships.map((m) => m.groupId)),
     );
-    for (const decision of decisions) {
+    for (let i = 0; i < decisions.length; i++) {
+      const decision = decisions[i];
       if (decision.kind === 'drop') {
+        // The survivor keeps the strongest role: dropping the ghost's owner row
+        // must never leave the group ownerless.
+        const target = targetsByGroup.get(ghostMemberships[i].groupId);
+        if (target) {
+          const merged = mergeGroupRoles(target.role, ghostMemberships[i].role);
+          if (merged !== toGroupRole(target.role)) {
+            await tx.groupMember.update({
+              where: { id: target.id },
+              data: { role: merged },
+            });
+          }
+        }
         await tx.groupMember.delete({ where: { id: decision.id } });
       } else {
         await tx.groupMember.update({ where: { id: decision.id }, data: { userId: targetUserId } });

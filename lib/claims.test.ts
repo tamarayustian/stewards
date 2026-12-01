@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import type { Prisma } from '@/lib/generated/prisma/client';
 import {
   decideRepoints,
   decideSettlementRepoints,
   decideSplitTransfers,
   filterUnclaimed,
   matchesIdentity,
+  mergeGhostIntoUser,
   mergeSplitTotals,
   normalizeName,
   settlementRepointPairs,
@@ -191,5 +193,85 @@ describe('settlementRepointPairs', () => {
 
   it('returns nothing when no payment was repointed', () => {
     expect(settlementRepointPairs([{ kind: 'keep', id: 's1' }])).toEqual([]);
+  });
+});
+
+/**
+ * Minimal transaction double for `mergeGhostIntoUser`: every read outside the
+ * membership branch is empty, so the merge exercises the collision path and
+ * never reaches split/settlement work.
+ */
+function membershipTx(
+  ghostMemberships: { id: string; groupId: string; role: string }[],
+  targetMemberships: { id: string; groupId: string; role: string }[],
+) {
+  const updateMembership = vi.fn().mockResolvedValue({});
+  const deleteMembership = vi.fn().mockResolvedValue({});
+  let memberRead = 0;
+  const tx = {
+    expense: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
+    expenseSplit: { findMany: vi.fn().mockResolvedValue([]) },
+    groupMember: {
+      findMany: vi
+        .fn()
+        .mockImplementation(async () =>
+          memberRead++ === 0 ? ghostMemberships : targetMemberships,
+        ),
+      update: updateMembership,
+      delete: deleteMembership,
+    },
+    contact: { findMany: vi.fn().mockResolvedValue([]) },
+    settlement: { findMany: vi.fn().mockResolvedValue([]) },
+    settlementAllocation: { deleteMany: vi.fn() },
+    user: { delete: vi.fn() },
+  } as unknown as Prisma.TransactionClient;
+
+  return { tx, updateMembership, deleteMembership };
+}
+
+describe('mergeGhostIntoUser membership roles', () => {
+  const ghostOnly = (role: string) => [{ id: 'gm', groupId: 'grp', role }];
+  const targetOnly = (role: string) => [{ id: 'tm', groupId: 'grp', role }];
+
+  it('promotes the surviving member when the ghost was the owner', async () => {
+    const { tx, updateMembership, deleteMembership } = membershipTx(
+      ghostOnly('owner'),
+      targetOnly('member'),
+    );
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target');
+
+    expect(updateMembership).toHaveBeenCalledWith({
+      where: { id: 'tm' },
+      data: { role: 'owner' },
+    });
+    expect(deleteMembership).toHaveBeenCalledWith({ where: { id: 'gm' } });
+    expect(updateMembership.mock.invocationCallOrder[0]).toBeLessThan(
+      deleteMembership.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('never demotes a surviving owner when the ghost was a member', async () => {
+    const { tx, updateMembership, deleteMembership } = membershipTx(
+      ghostOnly('member'),
+      targetOnly('owner'),
+    );
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target');
+
+    expect(updateMembership).not.toHaveBeenCalled();
+    expect(deleteMembership).toHaveBeenCalledWith({ where: { id: 'gm' } });
+  });
+
+  it('leaves an owner survivor untouched when both sides are owners', async () => {
+    const { tx, updateMembership, deleteMembership } = membershipTx(
+      ghostOnly('owner'),
+      targetOnly('owner'),
+    );
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target');
+
+    expect(updateMembership).not.toHaveBeenCalled();
+    expect(deleteMembership).toHaveBeenCalledWith({ where: { id: 'gm' } });
   });
 });

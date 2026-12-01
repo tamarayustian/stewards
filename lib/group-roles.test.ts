@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canInvite, canManageGroup, toGroupRole } from './group-roles';
+import { canInvite, canManageGroup, mergeGroupRoles, toGroupRole } from './group-roles';
 
 describe('toGroupRole', () => {
   it('keeps owner and treats everything else as member', () => {
@@ -33,5 +33,21 @@ describe('canInvite', () => {
     expect(canInvite('owner')).toBe(true);
     expect(canInvite('member')).toBe(false);
     expect(canInvite(null)).toBe(false);
+  });
+});
+
+describe('mergeGroupRoles', () => {
+  it('keeps owner when the absorbed role is owner and the survivor is a member', () => {
+    expect(mergeGroupRoles('member', 'owner')).toBe('owner');
+    expect(mergeGroupRoles('owner', 'member')).toBe('owner');
+  });
+
+  it('keeps owner when both sides are owners', () => {
+    expect(mergeGroupRoles('owner', 'owner')).toBe('owner');
+  });
+
+  it('stays member when neither side is an owner', () => {
+    expect(mergeGroupRoles('member', 'member')).toBe('member');
+    expect(mergeGroupRoles('admin', null)).toBe('member');
   });
 });
