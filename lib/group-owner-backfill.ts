@@ -9,6 +9,10 @@ export type OwnerBackfillMember = {
   userId: string;
   joinedAt: Date;
   role: string;
+  user: {
+    email: string | null;
+    deletedAt: Date | null;
+  };
 };
 
 export type OwnerBackfillGroup = {
@@ -20,15 +24,29 @@ export type OwnerBackfillGroup = {
 export type OwnerBackfillAction =
   | { kind: 'promote'; groupId: string; name: string; memberId: string; userId: string }
   | { kind: 'owned'; groupId: string }
-  | { kind: 'empty'; groupId: string; name: string };
+  | {
+      kind: 'ownerless';
+      groupId: string;
+      name: string;
+      reason: 'no-members' | 'no-account';
+    };
 
 /**
- * The member who becomes owner: earliest `joinedAt`, ties broken by membership
- * `id`. Sorting here (not in SQL) makes the rule single-sourced, and groups
- * that already have an owner are left alone even if a caller passes them in.
+ * Only a member with a real account can own a group: a ghost contact cannot
+ * sign in, so promoting one would make the group unmanageable by anyone.
+ */
+export function isAccountBacked(member: OwnerBackfillMember): boolean {
+  return member.user.email !== null && member.user.deletedAt === null;
+}
+
+/**
+ * The member who becomes owner: among account-backed members, earliest
+ * `joinedAt`, ties broken by membership `id`. Sorting here (not in SQL) makes
+ * the rule single-sourced, and groups that already have an owner are left alone
+ * even if a caller passes them in.
  */
 function nextOwner(members: OwnerBackfillMember[]): OwnerBackfillMember | undefined {
-  return [...members].sort((a, b) => {
+  return members.filter(isAccountBacked).sort((a, b) => {
     const joined = a.joinedAt.getTime() - b.joinedAt.getTime();
     if (joined !== 0) return joined;
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -42,7 +60,14 @@ export function planOwnerBackfill(groups: OwnerBackfillGroup[]): OwnerBackfillAc
     }
 
     const owner = nextOwner(group.members);
-    if (!owner) return { kind: 'empty' as const, groupId: group.id, name: group.name };
+    if (!owner) {
+      return {
+        kind: 'ownerless' as const,
+        groupId: group.id,
+        name: group.name,
+        reason: group.members.length === 0 ? ('no-members' as const) : ('no-account' as const),
+      };
+    }
 
     return {
       kind: 'promote' as const,
@@ -69,9 +94,10 @@ export type OwnerBackfillResult = {
 };
 
 /**
- * A group with no members can never be owned, and after a real run any group
- * still ownerless means the backfill did not converge. Both stop a rollout; a
- * dry run only reports the zero-member case because nothing was written.
+ * A group with no owner candidate can never be owned, and after a real run any
+ * group still ownerless means the backfill did not converge. Both stop a
+ * rollout; a dry run only reports the unassignable case because nothing was
+ * written.
  */
 export function ownerBackfillExitCode(input: {
   dryRun: boolean;
@@ -98,8 +124,12 @@ export async function runOwnerBackfill(
   let skipped = 0;
 
   for (const action of candidates) {
-    if (action.kind === 'empty') {
-      log(`No members to promote in group ${action.groupId} (${action.name}).`);
+    if (action.kind === 'ownerless') {
+      log(
+        action.reason === 'no-members'
+          ? `No members to promote in group ${action.groupId} (${action.name}).`
+          : `No account-backed member to promote in group ${action.groupId} (${action.name}); it stays ownerless.`,
+      );
       skipped += 1;
       continue;
     }
@@ -113,7 +143,7 @@ export async function runOwnerBackfill(
   }
 
   log(
-    `${dryRun ? 'Would assign' : 'Assigned'} ${promoted} owner(s); ${skipped} group(s) had no members to promote.`,
+    `${dryRun ? 'Would assign' : 'Assigned'} ${promoted} owner(s); ${skipped} group(s) had no eligible owner.`,
   );
 
   const remaining = dryRun ? candidates.length : await store.countOwnerless();

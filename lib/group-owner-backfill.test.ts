@@ -15,7 +15,26 @@ const member = (
   joinedAt: string,
   role = 'member',
   userId = `user-${id}`,
-): OwnerBackfillMember => ({ id, userId, joinedAt: at(joinedAt), role });
+): OwnerBackfillMember => ({
+  id,
+  userId,
+  joinedAt: at(joinedAt),
+  role,
+  user: { email: `${userId}@example.com`, deletedAt: null },
+});
+
+const ghost = (id: string, joinedAt: string, role = 'member'): OwnerBackfillMember => ({
+  id,
+  userId: `ghost-${id}`,
+  joinedAt: at(joinedAt),
+  role,
+  user: { email: null, deletedAt: null },
+});
+
+const deletedAccount = (id: string, joinedAt: string): OwnerBackfillMember => ({
+  ...member(id, joinedAt),
+  user: { email: `deleted-${id}@example.com`, deletedAt: at('2026-02-01') },
+});
 
 const group = (id: string, members: OwnerBackfillMember[]): OwnerBackfillGroup => ({
   id,
@@ -71,6 +90,30 @@ describe('planOwnerBackfill', () => {
     expect(plan[0]).toMatchObject({ kind: 'promote', memberId: 'a' });
   });
 
+  it('skips a ghost that joined before the account, even with a lower id', () => {
+    const plan = planOwnerBackfill([
+      group('g1', [ghost('a', '2026-01-01'), member('z', '2026-06-01')]),
+    ]);
+
+    expect(plan[0]).toMatchObject({ kind: 'promote', memberId: 'z' });
+  });
+
+  it('picks the account when a ghost joined at the same time', () => {
+    const plan = planOwnerBackfill([
+      group('g1', [ghost('a', '2026-01-01'), member('z', '2026-01-01')]),
+    ]);
+
+    expect(plan[0]).toMatchObject({ kind: 'promote', memberId: 'z' });
+  });
+
+  it('skips a soft-deleted account', () => {
+    const plan = planOwnerBackfill([
+      group('g1', [deletedAccount('a', '2026-01-01'), member('z', '2026-06-01')]),
+    ]);
+
+    expect(plan[0]).toMatchObject({ kind: 'promote', memberId: 'z' });
+  });
+
   it('leaves a group that already has an owner alone', () => {
     const plan = planOwnerBackfill([
       group('g1', [member('m1', '2026-01-01'), member('o1', '2026-06-01', 'owner')]),
@@ -79,9 +122,23 @@ describe('planOwnerBackfill', () => {
     expect(plan).toEqual([{ kind: 'owned', groupId: 'g1' }]);
   });
 
+  it('keeps an existing ghost owner untouched', () => {
+    const plan = planOwnerBackfill([
+      group('g1', [member('m1', '2026-01-01'), ghost('o1', '2026-06-01', 'owner')]),
+    ]);
+
+    expect(plan).toEqual([{ kind: 'owned', groupId: 'g1' }]);
+  });
+
   it('reports a group with no members instead of inventing one', () => {
     expect(planOwnerBackfill([group('g1', [])])).toEqual([
-      { kind: 'empty', groupId: 'g1', name: 'Group g1' },
+      { kind: 'ownerless', groupId: 'g1', name: 'Group g1', reason: 'no-members' },
+    ]);
+  });
+
+  it('reports an all-ghost group as ownerless instead of promoting a ghost', () => {
+    expect(planOwnerBackfill([group('g1', [ghost('a', '2026-01-01')])])).toEqual([
+      { kind: 'ownerless', groupId: 'g1', name: 'Group g1', reason: 'no-account' },
     ]);
   });
 });
@@ -147,6 +204,24 @@ describe('runOwnerBackfill', () => {
     expect(promote).not.toHaveBeenCalled();
     expect(result).toMatchObject({ skipped: 1, remaining: 1, exitCode: 1 });
   });
+
+  it.each([false, true])(
+    'fails (dryRun=%j) when the only members are ghosts and promotes nobody',
+    async (dryRun) => {
+      const { store, promote } = memoryStore([group('g1', [ghost('g1', '2026-01-01')])]);
+
+      const result = await runOwnerBackfill(store, { dryRun, log: () => {} });
+
+      expect(promote).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        found: 1,
+        promoted: 0,
+        skipped: 1,
+        remaining: 1,
+        exitCode: 1,
+      });
+    },
+  );
 
   it('fails a real run when anything remains ownerless', async () => {
     const { store } = memoryStore([group('g1', [member('m1', '2026-01-01')])]);

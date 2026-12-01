@@ -10,8 +10,10 @@
  * group creation during cutover). Any ownerless group stops the rollout. The
  * script's exit code is that signal.
  *
- * The owner is the earliest-joined member (`joinedAt`, then `id` for ties),
- * which matches who created the group in practice.
+ * The owner is the earliest-joined member with a real account (`joinedAt`,
+ * then `id` for ties): ghost contacts cannot sign in, so they are never
+ * promoted. A group with no account-backed member stays ownerless and fails
+ * the run.
  *
  * Idempotent: it selects only groups with no owner, so a second run finds
  * nothing.
@@ -24,7 +26,7 @@
 import 'dotenv/config';
 
 import db from '../lib/db';
-import { runOwnerBackfill, type OwnerBackfillGroup } from '../lib/group-owner-backfill';
+import { runOwnerBackfill } from '../lib/group-owner-backfill';
 
 async function main(): Promise<void> {
   const result = await runOwnerBackfill(
@@ -36,11 +38,17 @@ async function main(): Promise<void> {
             id: true,
             name: true,
             members: {
-              select: { id: true, userId: true, joinedAt: true, role: true },
+              select: {
+                id: true,
+                userId: true,
+                joinedAt: true,
+                role: true,
+                user: { select: { email: true, deletedAt: true } },
+              },
             },
           },
           orderBy: { id: 'asc' },
-        }) as Promise<OwnerBackfillGroup[]>,
+        }),
       promote: async (memberId) => {
         await db.groupMember.update({ where: { id: memberId }, data: { role: 'owner' } });
       },
