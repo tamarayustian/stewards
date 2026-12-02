@@ -1,15 +1,25 @@
 import Link from 'next/link';
 
 import { Money } from '@/components/money';
+import { PairCreditLines } from '@/components/pair-credit-lines';
 import { PersonAvatar } from '@/components/person-avatar';
 import { SectionLine } from '@/components/section-line';
 import { type PairSummary } from '@/lib/balance-math';
 import { type Currency } from '@/lib/currencies';
+import { type PairCreditGroups } from '@/lib/pair-credits';
 
 // Read-only companion to the balance table: who is holding the tab, and the
 // single move that clears each open pair. Settling stays with the cards below
 // and on `/people` — nothing here writes.
-export function TabHolders({ pairs, currency }: { pairs: PairSummary[]; currency: Currency }) {
+export function TabHolders({
+  pairs,
+  currency,
+  credits,
+}: {
+  pairs: PairSummary[];
+  currency: Currency;
+  credits: PairCreditGroups;
+}) {
   if (pairs.length === 0) return null;
 
   const rows = pairs.map((pair) => ({
@@ -17,6 +27,7 @@ export function TabHolders({ pairs, currency }: { pairs: PairSummary[]; currency
     name: pair.counterparty.name,
     theyOwe: pair.net.gt(0),
     amount: pair.net.abs(),
+    credits: credits[pair.counterparty.id] ?? [],
   }));
 
   return (
@@ -39,6 +50,7 @@ export function TabHolders({ pairs, currency }: { pairs: PairSummary[]; currency
             <div className="min-w-0 flex-1">
               <p className="truncate text-[14px] font-medium text-ink">{row.name}</p>
               <p className="text-[10.5px] text-ink-muted">{row.theyOwe ? 'owes you' : 'you owe'}</p>
+              <PairCreditLines credits={row.credits} />
             </div>
             <Money
               amount={row.amount}

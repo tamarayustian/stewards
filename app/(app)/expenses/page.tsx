@@ -11,12 +11,14 @@ import { PageHead } from '@/components/page-head';
 import { PillTabs } from '@/components/pill-tabs';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
-import { getPairOverview } from '@/lib/balances';
+import { getPairOverview, loadPairCredits } from '@/lib/balances';
 import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
 import { getActivityPage, getBalances, hasAnyActivity } from '@/lib/expenses';
 import { parseActivityFilter, parseExpenseGroup, parseExpenseQuery } from '@/lib/expense-search';
 import { formatMonthYear } from '@/lib/dates';
+import { summarizePairCredits } from '@/lib/outstanding';
+import { groupPairCredits } from '@/lib/pair-credits';
 
 const viewTabs = [
   { key: 'feed', label: 'Feed' },
@@ -180,7 +182,11 @@ export default async function ActivityPage({
     );
   }
 
-  const { pairs, details, reminders, viewerCurrency } = await getPairOverview(user.id);
+  const [{ pairs, details, reminders, viewerCurrency }, creditRows] = await Promise.all([
+    getPairOverview(user.id),
+    loadPairCredits(user.id),
+  ]);
+  const credits = groupPairCredits(summarizePairCredits(user.id, creditRows));
 
   const rows = pairs.map((pair) => ({
     pair,
@@ -192,7 +198,12 @@ export default async function ActivityPage({
       {header}
       {strip}
       {lens}
-      <BalanceList reminders={reminders} rows={rows} userCurrency={viewerCurrency} />
+      <BalanceList
+        reminders={reminders}
+        rows={rows}
+        userCurrency={viewerCurrency}
+        credits={credits}
+      />
     </div>
   );
 }

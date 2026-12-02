@@ -14,13 +14,15 @@ import { SettleUpCard } from '@/components/settle-up-card';
 import { TabHolders } from '@/components/tab-holders';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
-import { getPairBalances } from '@/lib/balances';
+import { getPairBalances, loadPairCredits } from '@/lib/balances';
 import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
 import { formatMonthYear } from '@/lib/dates';
 import { getActivity, getBalances, hasAnyActivity, type ActivityFilter } from '@/lib/expenses';
 import { listPendingNotices } from '@/lib/invites';
 import { formatMoney } from '@/lib/money';
+import { summarizePairCredits } from '@/lib/outstanding';
+import { groupPairCredits } from '@/lib/pair-credits';
 
 export default async function DashboardPage({
   searchParams,
@@ -37,7 +39,7 @@ export default async function DashboardPage({
   const filter: ActivityFilter =
     filterParam === 'owe' || filterParam === 'owed' || filterParam === 'paid' ? filterParam : 'all';
 
-  const [profile, balances, pairs, activity, hasActivity, notices, expenseCount] =
+  const [profile, balances, pairs, activity, hasActivity, notices, expenseCount, creditRows] =
     await Promise.all([
       db.user.findUnique({
         where: { id: user.id },
@@ -49,9 +51,11 @@ export default async function DashboardPage({
       hasAnyActivity(user.id),
       listPendingNotices(user.email, user.id),
       db.expense.count({ where: { deletedAt: null, splits: { some: { userId: user.id } } } }),
+      loadPairCredits(user.id),
     ]);
 
   const userCurrency = (profile?.currency ?? 'HKD') as Currency;
+  const credits = groupPairCredits(summarizePairCredits(user.id, creditRows));
   const net = balances.youAreOwed.minus(balances.youOwe);
   const allSquare = balances.youOwe.isZero() && balances.youAreOwed.isZero();
   const month = formatMonthYear(new Date());
@@ -144,7 +148,7 @@ export default async function DashboardPage({
 
             {(pairs.length > 0 || balances.youOwe.gt(0) || balances.youAreOwed.gt(0)) && (
               <aside className="flex flex-col gap-6">
-                <TabHolders pairs={pairs} currency={userCurrency} />
+                <TabHolders pairs={pairs} currency={userCurrency} credits={credits} />
                 {balances.youOwe.gt(0) && (
                   <SettleUpCard
                     youOwe={formatMoney(balances.youOwe, userCurrency)}

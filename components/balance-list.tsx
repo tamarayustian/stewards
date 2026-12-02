@@ -2,6 +2,7 @@ import Link from 'next/link';
 
 import { CounterpartyActions } from '@/components/counterparty-actions';
 import { Money } from '@/components/money';
+import { PairCreditLines } from '@/components/pair-credit-lines';
 import { PersonAvatar } from '@/components/person-avatar';
 import { RemindersInbox } from '@/components/reminders-inbox';
 import { SectionLine } from '@/components/section-line';
@@ -9,15 +10,18 @@ import { StatePill } from '@/components/state-pill';
 import { type PairSummary, type PairDetail } from '@/lib/balance-math';
 import { type Currency } from '@/lib/currencies';
 import { type ReminderRow } from '@/lib/balances';
+import { type PairCreditGroups } from '@/lib/pair-credits';
 
 export function BalanceList({
   reminders,
   rows,
   userCurrency,
+  credits,
 }: {
   reminders: ReminderRow[];
   rows: { pair: PairSummary; detail: PairDetail | null }[];
   userCurrency: Currency;
+  credits: PairCreditGroups;
 }) {
   return (
     <>
@@ -41,6 +45,7 @@ export function BalanceList({
             <ul className="border-b border-line">
               {rows.map(({ pair, detail }) => {
                 const { counterparty } = pair;
+                const pairCredits = credits[counterparty.id] ?? [];
                 return (
                   <li
                     key={counterparty.id}
@@ -55,6 +60,7 @@ export function BalanceList({
                         <p className="text-[10.5px] text-ink-muted">
                           {counterparty.isRegistered ? 'Registered contact' : 'Direct'}
                         </p>
+                        <PairCreditLines credits={pairCredits} className="flex flex-wrap gap-x-2" />
                       </div>
                     </div>
                     <div>
