@@ -1,20 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * Action-level authorization coverage for the owner-only group actions.
+ * Action-level authorization and member-retention coverage for the group trust
+ * boundary.
  *
  * `app/(app)/actions.ts` is a server-action module, so everything it touches at
  * import time (auth, the database, Next request APIs) is faked here. The
  * transaction fake answers the group lock (`$queryRaw`) and the member lookup
  * the same way Prisma would, which lets each action run its real gate and
- * return path. Expense/settlement actions are deliberately not driven here:
- * they never read `role`, and the settlement ledger needs a full pair harness.
+ * return path.
+ *
+ * Settlement actions never read `role`; these tests drive their real write
+ * paths against a transaction double and only mock `rebuildPairAllocations`
+ * (the ledger rebuild has its own unit tests). This proves a plain member can
+ * settle, not PostgreSQL behaviour.
  */
 const fake = vi.hoisted(() => {
   const db = {
     $transaction: vi.fn(),
     group: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
     user: { findUnique: vi.fn() },
+    expense: { findFirst: vi.fn() },
   };
   return { db };
 });
@@ -31,20 +37,28 @@ vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('next/headers', () => ({ cookies: vi.fn(), headers: vi.fn() }));
 
 import { getCurrentUser } from '@/lib/auth';
+import { Prisma } from '@/lib/generated/prisma/client';
 import { rebuildPairAllocations } from '@/lib/settlements';
 import {
   archiveGroup,
   cancelInvite,
   createExpense,
   createGroup,
+  deleteExpense,
   deleteGroup,
+  editExpense,
   inviteToGroup,
   renameGroup,
+  settleAll,
+  settleExpense,
   unarchiveGroup,
+  unsettleExpense,
 } from '@/app/(app)/actions';
 
 const GROUP = 'group-1';
 const VIEWER = { id: 'user-1', email: 'owner@example.com', user_metadata: { name: 'Owner' } };
+const PAYER = 'user-2';
+const dec = (value: string | number) => new Prisma.Decimal(value);
 
 type Tx = {
   $queryRaw: ReturnType<typeof vi.fn>;
@@ -53,13 +67,41 @@ type Tx = {
   expense: {
     findMany: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
   };
+  expenseSplit: {
+    findUnique: ReturnType<typeof vi.fn>;
+    findMany: ReturnType<typeof vi.fn>;
+    upsert: ReturnType<typeof vi.fn>;
+  };
+  settlement: {
+    create: ReturnType<typeof vi.fn>;
+    findMany: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+  };
+  settlementAllocation: { findMany: ReturnType<typeof vi.fn> };
+  ledgerEvent: { create: ReturnType<typeof vi.fn> };
   groupInvite: {
     findFirst: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
   };
 };
+
+function settlementRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'settlement-1',
+    amount: dec(10),
+    currency: 'HKD',
+    occurredAt: new Date('2026-01-15T00:00:00.000Z'),
+    note: null as string | null,
+    fromUserId: VIEWER.id,
+    toUserId: PAYER,
+    pinnedSplitId: null as string | null,
+    deletedAt: null as Date | null,
+    ...overrides,
+  };
+}
 
 function makeTx(options: {
   role: string | null;
@@ -86,7 +128,20 @@ function makeTx(options: {
     expense: {
       findMany: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({ id: 'expense-1', paidById: 'user-1', splits: [] }),
+      update: vi.fn().mockResolvedValue({}),
     },
+    expenseSplit: {
+      findUnique: vi.fn().mockResolvedValue({ amount: dec(10), settledAmount: dec(0) }),
+      findMany: vi.fn().mockResolvedValue([]),
+      upsert: vi.fn().mockResolvedValue({}),
+    },
+    settlement: {
+      create: vi.fn().mockResolvedValue(settlementRow()),
+      findMany: vi.fn().mockResolvedValue([]),
+      update: vi.fn().mockResolvedValue(settlementRow({ deletedAt: new Date() })),
+    },
+    settlementAllocation: { findMany: vi.fn().mockResolvedValue([]) },
+    ledgerEvent: { create: vi.fn().mockResolvedValue({}) },
     groupInvite: {
       findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue({}),
@@ -108,6 +163,11 @@ function fd(entries: Record<string, string>): FormData {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps implementations; reset the per-test reads so a stubbed
+  // expense/group cannot leak into the next case.
+  fake.db.expense.findFirst.mockReset();
+  fake.db.group.findFirst.mockReset();
+  fake.db.user.findUnique.mockReset();
   vi.mocked(getCurrentUser).mockResolvedValue(VIEWER);
   fake.db.group.create.mockResolvedValue({ id: GROUP });
 });
@@ -215,6 +275,13 @@ describe('archiveGroup', () => {
     });
     expect(tx.group.update).not.toHaveBeenCalled();
   });
+
+  it('rejects a non-member without writing', async () => {
+    const tx = useTransaction(makeTx({ role: null }));
+
+    await expect(archiveGroup(undefined, form())).resolves.toEqual({ error: 'Group not found.' });
+    expect(tx.group.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('unarchiveGroup', () => {
@@ -238,6 +305,13 @@ describe('unarchiveGroup', () => {
     });
     expect(tx.group.update).not.toHaveBeenCalled();
   });
+
+  it('rejects a non-member without writing', async () => {
+    const tx = useTransaction(makeTx({ role: null, archived: true }));
+
+    await expect(unarchiveGroup(undefined, form())).resolves.toEqual({ error: 'Group not found.' });
+    expect(tx.group.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('deleteGroup', () => {
@@ -259,6 +333,14 @@ describe('deleteGroup', () => {
     await expect(deleteGroup(undefined, form())).resolves.toEqual({
       error: 'Only the group owner can delete this group.',
     });
+    expect(tx.expense.findMany).not.toHaveBeenCalled();
+    expect(tx.group.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-member before reading expenses', async () => {
+    const tx = useTransaction(makeTx({ role: null }));
+
+    await expect(deleteGroup(undefined, form())).resolves.toEqual({ error: 'Group not found.' });
     expect(tx.expense.findMany).not.toHaveBeenCalled();
     expect(tx.group.update).not.toHaveBeenCalled();
   });
@@ -289,6 +371,13 @@ describe('inviteToGroup', () => {
     });
     expect(tx.groupInvite.create).not.toHaveBeenCalled();
   });
+
+  it('rejects a non-member without inviting', async () => {
+    const tx = useTransaction(makeTx({ role: null }));
+
+    await expect(inviteToGroup(undefined, form())).resolves.toEqual({ error: 'Group not found.' });
+    expect(tx.groupInvite.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('cancelInvite', () => {
@@ -310,5 +399,160 @@ describe('cancelInvite', () => {
       error: 'Only the group owner can cancel invites.',
     });
     expect(tx.groupInvite.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-member without deleting', async () => {
+    const tx = useTransaction(makeTx({ role: null }));
+
+    await expect(cancelInvite(undefined, form())).resolves.toEqual({ error: 'Group not found.' });
+    expect(tx.groupInvite.deleteMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('deleteExpense (member retention)', () => {
+  it('lets a plain member soft-delete a group expense', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: GROUP,
+      paidById: PAYER,
+      splits: [{ userId: VIEWER.id }],
+    });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+
+    await expect(deleteExpense(undefined, fd({ expenseId: 'expense-1' }))).resolves.toBeUndefined();
+
+    expect(tx.expense.update).toHaveBeenCalledWith({
+      where: { id: 'expense-1' },
+      data: { deletedAt: expect.any(Date) },
+    });
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, PAYER, VIEWER.id);
+  });
+});
+
+describe('editExpense (member retention)', () => {
+  it('lets a plain member edit splits on a group expense', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: GROUP,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+
+    await editExpense(
+      undefined,
+      fd({
+        expenseId: 'expense-1',
+        amount: '10.00',
+        paidById: VIEWER.id,
+        occurredAt: '2026-01-15',
+        [`amount_${VIEWER.id}`]: '0.00',
+        [`amount_${PAYER}`]: '10.00',
+      }),
+    );
+
+    expect(tx.expense.update).toHaveBeenCalledWith({
+      where: { id: 'expense-1' },
+      data: expect.objectContaining({ paidById: VIEWER.id }),
+    });
+    expect(tx.expenseSplit.upsert).toHaveBeenCalledTimes(2);
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+  });
+});
+
+describe('settleExpense (member retention)', () => {
+  it('lets a plain member settle their own share', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: GROUP,
+      paidById: PAYER,
+      currency: 'HKD',
+      splits: [{ id: 'split-1', userId: VIEWER.id, amount: dec(10), settledAmount: dec(0) }],
+    });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+
+    await expect(settleExpense(undefined, fd({ expenseId: 'expense-1' }))).resolves.toBeUndefined();
+
+    expect(tx.settlement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        fromUserId: VIEWER.id,
+        toUserId: PAYER,
+        amount: dec(10),
+        pinnedSplitId: 'split-1',
+        groupId: GROUP,
+        createdById: VIEWER.id,
+      }),
+    });
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+    expect(tx.ledgerEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'settlement.created' }),
+    });
+  });
+});
+
+describe('unsettleExpense (member retention)', () => {
+  it('lets a plain member reverse the payment on their share', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      paidById: PAYER,
+      splits: [{ id: 'split-1', userId: VIEWER.id }],
+    });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expenseSplit.findUnique
+      .mockResolvedValueOnce({ amount: dec(10), settledAmount: dec(10) })
+      .mockResolvedValueOnce({ amount: dec(10), settledAmount: dec(0) });
+    tx.settlementAllocation.findMany
+      .mockResolvedValueOnce([{ settlementId: 'settlement-1' }])
+      .mockResolvedValueOnce([{ settlementId: 'settlement-1', splitId: 'split-1' }]);
+    tx.settlement.findMany.mockResolvedValue([
+      settlementRow({
+        id: 'settlement-1',
+        fromUserId: VIEWER.id,
+        toUserId: PAYER,
+        pinnedSplitId: 'split-1',
+      }),
+    ]);
+    tx.expenseSplit.findMany.mockResolvedValue([{ expense: { groupId: GROUP } }]);
+
+    const result = await unsettleExpense(undefined, fd({ expenseId: 'expense-1' }));
+
+    expect(result).toMatchObject({ ok: true, settlementsClosed: 1 });
+    expect(tx.settlement.update).toHaveBeenCalledWith({
+      where: { id: 'settlement-1' },
+      data: { deletedAt: expect.any(Date) },
+    });
+    expect(tx.ledgerEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ action: 'settlement.deleted' }),
+    });
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, PAYER, VIEWER.id);
+  });
+});
+
+describe('settleAll (member retention)', () => {
+  it('lets a plain member settle every outstanding share', async () => {
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expenseSplit.findMany.mockResolvedValue([
+      {
+        id: 'split-1',
+        amount: dec(10),
+        settledAmount: dec(0),
+        expense: {
+          paidById: PAYER,
+          currency: 'HKD',
+          occurredAt: new Date('2026-01-15T00:00:00.000Z'),
+          createdAt: new Date('2026-01-15T00:00:00.000Z'),
+        },
+      },
+    ]);
+
+    await expect(settleAll()).resolves.toBeUndefined();
+
+    expect(tx.settlement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        fromUserId: VIEWER.id,
+        toUserId: PAYER,
+        amount: dec(10),
+        currency: 'HKD',
+        pinnedSplitId: null,
+        createdById: VIEWER.id,
+      }),
+    });
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
   });
 });
