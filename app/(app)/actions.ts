@@ -20,7 +20,7 @@ import { type Currency, validateCurrency } from '@/lib/currencies';
 import { isFutureExpenseDate, parseExpenseDate } from '@/lib/expense-date';
 import { fetchExchangeRate } from '@/lib/rates';
 import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
-import { canManageGroup } from '@/lib/group-roles';
+import { canManageGroup, isAccountBackedMember } from '@/lib/group-roles';
 import { validatePhone } from '@/lib/auth-validation';
 import { addContact } from '@/lib/users';
 import { EMAIL_RE } from '@/lib/auth-validation';
@@ -1341,6 +1341,54 @@ export async function unarchiveGroup(_prev: unknown, formData: FormData) {
       if (locked.group.archivedAt) {
         await tx.group.update({ where: { id: groupId }, data: { archivedAt: null } });
       }
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
+
+  revalidateGroupPaths(groupId);
+  return {};
+}
+
+export async function transferGroupOwnership(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const groupId = (formData.get('groupId') as string) || '';
+  const targetUserId = (formData.get('targetUserId') as string) || '';
+
+  if (!targetUserId) return { error: 'Choose a member to make the owner.' };
+  if (targetUserId === user.id) {
+    return { error: 'You already own this group. Choose another member.' };
+  }
+
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('transfer ownership');
+
+      const target = await tx.groupMember.findFirst({
+        where: { groupId, userId: targetUserId },
+        select: { id: true, user: { select: { email: true, deletedAt: true } } },
+      });
+      if (!target) {
+        return { ok: false as const, error: 'That person is not a member of this group.' };
+      }
+      if (!isAccountBackedMember(target.user)) {
+        return {
+          ok: false as const,
+          error: 'Only a member with an account can own this group.',
+        };
+      }
+      // Both rows move in one transaction: the group must never have zero or
+      // two owners between these writes.
+      await tx.groupMember.update({ where: { id: target.id }, data: { role: 'owner' } });
+      await tx.groupMember.updateMany({
+        where: { groupId, userId: user.id },
+        data: { role: 'member' },
+      });
       return { ok: true as const };
     },
     { timeout: 20_000 },

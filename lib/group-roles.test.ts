@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { canInvite, canManageGroup, mergeGroupRoles, toGroupRole } from './group-roles';
-
+import {
+  canInvite,
+  canManageGroup,
+  isAccountBackedMember,
+  mergeGroupRoles,
+  toGroupRole,
+} from './group-roles';
 describe('toGroupRole', () => {
   it('keeps owner and treats everything else as member', () => {
     expect(toGroupRole('owner')).toBe('owner');
@@ -33,6 +38,23 @@ describe('canInvite', () => {
     expect(canInvite('owner')).toBe(true);
     expect(canInvite('member')).toBe(false);
     expect(canInvite(null)).toBe(false);
+  });
+});
+
+describe('isAccountBackedMember', () => {
+  it('accepts a live user with an email', () => {
+    expect(isAccountBackedMember({ email: 'friend@example.com', deletedAt: null })).toBe(true);
+  });
+
+  it('rejects a ghost contact with no email', () => {
+    expect(isAccountBackedMember({ email: null, deletedAt: null })).toBe(false);
+    expect(isAccountBackedMember({ email: '', deletedAt: null })).toBe(false);
+  });
+
+  it('rejects a soft-deleted user', () => {
+    expect(
+      isAccountBackedMember({ email: 'gone@example.com', deletedAt: new Date('2026-11-01') }),
+    ).toBe(false);
   });
 });
 

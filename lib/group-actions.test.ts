@@ -51,6 +51,7 @@ import {
   renameGroup,
   settleAll,
   settleExpense,
+  transferGroupOwnership,
   unarchiveGroup,
   unsettleExpense,
 } from '@/app/(app)/actions';
@@ -63,7 +64,11 @@ const dec = (value: string | number) => new Prisma.Decimal(value);
 type Tx = {
   $queryRaw: ReturnType<typeof vi.fn>;
   group: { update: ReturnType<typeof vi.fn> };
-  groupMember: { findFirst: ReturnType<typeof vi.fn> };
+  groupMember: {
+    findFirst: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+  };
   expense: {
     findMany: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
@@ -106,7 +111,7 @@ function settlementRow(overrides: Record<string, unknown> = {}) {
 function makeTx(options: {
   role: string | null;
   archived?: boolean;
-  membershipLookups?: ({ id: string; role: string } | null)[];
+  membershipLookups?: unknown[];
 }): Tx {
   const membershipLookups =
     options.membershipLookups ??
@@ -124,6 +129,8 @@ function makeTx(options: {
     group: { update: vi.fn().mockResolvedValue({}) },
     groupMember: {
       findFirst: vi.fn(async () => membershipLookups[lookup++] ?? null),
+      update: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     expense: {
       findMany: vi.fn().mockResolvedValue([]),
@@ -311,6 +318,108 @@ describe('unarchiveGroup', () => {
 
     await expect(unarchiveGroup(undefined, form())).resolves.toEqual({ error: 'Group not found.' });
     expect(tx.group.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('transferGroupOwnership', () => {
+  const form = (targetUserId = 'user-2') => fd({ groupId: GROUP, targetUserId });
+  const targetMember = {
+    id: 'membership-2',
+    user: { email: 'friend@example.com', deletedAt: null },
+  };
+
+  it('lets the owner swap roles atomically', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [{ id: 'membership-1', role: 'owner' }, targetMember],
+      }),
+    );
+
+    await expect(transferGroupOwnership(undefined, form())).resolves.toEqual({});
+    expect(tx.groupMember.update).toHaveBeenCalledWith({
+      where: { id: 'membership-2' },
+      data: { role: 'owner' },
+    });
+    expect(tx.groupMember.updateMany).toHaveBeenCalledWith({
+      where: { groupId: GROUP, userId: VIEWER.id },
+      data: { role: 'member' },
+    });
+  });
+
+  it.each(['member', 'admin', ''])('rejects role %j without writing', async (role) => {
+    const tx = useTransaction(makeTx({ role }));
+
+    await expect(transferGroupOwnership(undefined, form())).resolves.toEqual({
+      error: 'Only the group owner can transfer ownership.',
+    });
+    expect(tx.groupMember.update).not.toHaveBeenCalled();
+    expect(tx.groupMember.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a ghost target without writing', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [
+          { id: 'membership-1', role: 'owner' },
+          { id: 'membership-2', user: { email: null, deletedAt: null } },
+        ],
+      }),
+    );
+
+    await expect(transferGroupOwnership(undefined, form())).resolves.toEqual({
+      error: 'Only a member with an account can own this group.',
+    });
+    expect(tx.groupMember.update).not.toHaveBeenCalled();
+    expect(tx.groupMember.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a soft-deleted target without writing', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [
+          { id: 'membership-1', role: 'owner' },
+          { id: 'membership-2', user: { email: 'gone@example.com', deletedAt: new Date() } },
+        ],
+      }),
+    );
+
+    await expect(transferGroupOwnership(undefined, form())).resolves.toEqual({
+      error: 'Only a member with an account can own this group.',
+    });
+    expect(tx.groupMember.update).not.toHaveBeenCalled();
+    expect(tx.groupMember.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-member target without writing', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [{ id: 'membership-1', role: 'owner' }, null],
+      }),
+    );
+
+    await expect(transferGroupOwnership(undefined, form())).resolves.toEqual({
+      error: 'That person is not a member of this group.',
+    });
+    expect(tx.groupMember.update).not.toHaveBeenCalled();
+    expect(tx.groupMember.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects transferring to yourself before opening a transaction', async () => {
+    await expect(transferGroupOwnership(undefined, form(VIEWER.id))).resolves.toEqual({
+      error: 'You already own this group. Choose another member.',
+    });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing target without opening a transaction', async () => {
+    await expect(transferGroupOwnership(undefined, fd({ groupId: GROUP }))).resolves.toEqual({
+      error: 'Choose a member to make the owner.',
+    });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
   });
 });
 

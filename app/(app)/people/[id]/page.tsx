@@ -73,7 +73,12 @@ export default async function PersonDetailPage({
               actions={
                 <>
                   {group.viewerRole === 'owner' && (
-                    <GroupSettings groupId={group.id} name={group.name} archived={isArchived} />
+                    <GroupSettings
+                      groupId={group.id}
+                      name={group.name}
+                      archived={isArchived}
+                      transferTargets={group.transferTargets}
+                    />
                   )}
                   {!isArchived && (
                     <>
@@ -167,15 +172,21 @@ export default async function PersonDetailPage({
                       <span className="truncate text-[15px] font-medium text-ink">
                         {member.name}
                       </span>
+                      {member.role === 'owner' ? (
+                        <span className="shrink-0 sm:hidden">
+                          <StatePill tone="open">Owner</StatePill>
+                        </span>
+                      ) : null}
                     </div>
-                    <span className="hidden text-[11px] text-ink-muted sm:block">
-                      {member.role === 'owner'
-                        ? member.id === user.id
-                          ? 'You · Owner'
-                          : 'Owner'
-                        : member.id === user.id
-                          ? 'You'
-                          : 'Member'}
+                    <span className="hidden items-center gap-2 sm:flex">
+                      {member.role === 'owner' ? (
+                        <StatePill tone="open">Owner</StatePill>
+                      ) : (
+                        <span className="text-[11px] text-ink-muted">Member</span>
+                      )}
+                      {member.id === user.id ? (
+                        <span className="text-[10px] text-ink-muted">You</span>
+                      ) : null}
                     </span>
                     <span
                       className={`text-right text-[13px] ${

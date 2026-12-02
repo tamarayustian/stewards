@@ -2,7 +2,12 @@
 
 import { useActionState } from 'react';
 
-import { archiveGroup, renameGroup, unarchiveGroup } from '@/app/(app)/actions';
+import {
+  archiveGroup,
+  renameGroup,
+  transferGroupOwnership,
+  unarchiveGroup,
+} from '@/app/(app)/actions';
 import { FormError } from '@/components/form-message';
 import { Button } from '@/components/ui/button';
 import {
@@ -15,6 +20,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
 
 export function GroupArchiveForm({
@@ -93,14 +99,53 @@ function RenameForm({
   );
 }
 
+function TransferOwnershipForm({
+  groupId,
+  targets,
+}: {
+  groupId: string;
+  targets: { id: string; name: string }[];
+}) {
+  const [state, action, pending] = useActionState(transferGroupOwnership, undefined);
+  const transferred = state !== undefined && !state.error;
+
+  return (
+    <form action={action} className="space-y-3">
+      <input type="hidden" name="groupId" value={groupId} />
+      <div className="space-y-2">
+        <Label htmlFor="group-settings-owner">New owner</Label>
+        <Select id="group-settings-owner" name="targetUserId" defaultValue="" required>
+          <option value="" disabled>
+            Choose a member
+          </option>
+          {targets.map((target) => (
+            <option key={target.id} value={target.id}>
+              {target.name}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" size="sm" variant="outline" disabled={pending}>
+          {pending ? 'Transferring…' : 'Transfer ownership'}
+        </Button>
+        {transferred ? <span className="text-[11px] text-sage">Ownership transferred.</span> : null}
+      </div>
+      <FormError message={state?.error} />
+    </form>
+  );
+}
+
 export function GroupSettings({
   groupId,
   name,
   archived,
+  transferTargets,
 }: {
   groupId: string;
   name: string;
   archived: boolean;
+  transferTargets: { id: string; name: string }[];
 }) {
   return (
     <Dialog>
@@ -115,11 +160,27 @@ export function GroupSettings({
         <DialogHeader>
           <DialogTitle>Group settings</DialogTitle>
           <DialogDescription>
-            Rename the tab, or archive it when the group stops splitting.
+            Rename the tab, hand ownership to another member, or archive it when the group stops
+            splitting.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-6">
           <RenameForm groupId={groupId} name={name} disabled={archived} />
+          <div className="border-t border-line pt-5">
+            <h3 className="eyebrow text-cobalt">Ownership</h3>
+            <p className="mt-2 mb-3 text-[12px] leading-relaxed text-body">
+              Make another member the owner. You stay on the tab as a member and lose access to
+              group settings.
+            </p>
+            {transferTargets.length > 0 ? (
+              <TransferOwnershipForm groupId={groupId} targets={transferTargets} />
+            ) : (
+              <p className="text-[12px] leading-relaxed text-ink-muted">
+                No other member has an account yet. Someone needs to join before you can transfer
+                ownership.
+              </p>
+            )}
+          </div>
           <div className="border-t border-line pt-5">
             <h3 className="eyebrow text-cobalt">Archive</h3>
             <p className="mt-2 mb-3 text-[12px] leading-relaxed text-body">

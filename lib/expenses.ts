@@ -3,7 +3,7 @@ import { Prisma } from '@/lib/generated/prisma/client';
 import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
 import { buildGroupSettlementPlan, type GroupSettlementPlanRow } from '@/lib/group-settlement-plan';
-import { toGroupRole, type GroupRole } from '@/lib/group-roles';
+import { isAccountBackedMember, toGroupRole, type GroupRole } from '@/lib/group-roles';
 import { hasOutstandingShare, outstandingDecimal } from '@/lib/outstanding';
 import { buildActivityWhere, type ActivityFilter } from '@/lib/expense-search';
 
@@ -343,6 +343,8 @@ export type GroupDetail = {
   archivedAt: Date | null;
   viewerRole: GroupRole;
   members: { id: string; name: string; role: GroupRole }[];
+  /** Members the viewer can hand ownership to. Names only: emails stay server-side. */
+  transferTargets: { id: string; name: string }[];
   invites: GroupInviteSummary[];
   expenseCount: number;
   unsettledCount: number;
@@ -356,7 +358,9 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     db.group.findFirst({
       where: { id: groupId, deletedAt: null, members: { some: { userId } } },
       include: {
-        members: { include: { user: { select: { id: true, name: true } } } },
+        members: {
+          include: { user: { select: { id: true, name: true, email: true, deletedAt: true } } },
+        },
         invites: {
           include: { inviter: { select: { name: true } } },
           orderBy: { createdAt: 'desc' },
@@ -395,6 +399,12 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     role: toGroupRole(m.role),
   }));
 
+  // Ownership can only move to a real account: a ghost contact has no email and
+  // a soft-deleted user cannot sign in, so either would leave the group ownerless.
+  const transferTargets = group.members
+    .filter((m) => m.userId !== userId && isAccountBackedMember(m.user))
+    .map((m) => ({ id: m.user.id, name: m.user.name }));
+
   // A split can belong to someone who is no longer on the member list (legacy
   // or merged rows). The plan still owes them a name, so resolve only those ids.
   const names = new Map(members.map((member) => [member.id, member.name]));
@@ -420,6 +430,7 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     archivedAt: group.archivedAt,
     viewerRole: toGroupRole(viewerMembership?.role),
     members,
+    transferTargets,
     invites: group.invites.map((i) => ({
       id: i.id,
       email: i.email,
