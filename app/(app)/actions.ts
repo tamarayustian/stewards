@@ -1368,6 +1368,12 @@ export async function transferGroupOwnership(_prev: unknown, formData: FormData)
       const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
       if (!locked.ok) return locked;
       if (!canManageGroup(locked.role)) return ownerOnly('transfer ownership');
+      if (locked.group.archivedAt) {
+        return {
+          ok: false as const,
+          error: 'Unarchive this group before transferring ownership.',
+        };
+      }
 
       const target = await tx.groupMember.findFirst({
         where: { groupId, userId: targetUserId },

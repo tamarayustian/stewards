@@ -102,9 +102,11 @@ function RenameForm({
 function TransferOwnershipForm({
   groupId,
   targets,
+  disabled,
 }: {
   groupId: string;
   targets: { id: string; name: string }[];
+  disabled: boolean;
 }) {
   const [state, action, pending] = useActionState(transferGroupOwnership, undefined);
   const transferred = state !== undefined && !state.error;
@@ -114,7 +116,13 @@ function TransferOwnershipForm({
       <input type="hidden" name="groupId" value={groupId} />
       <div className="space-y-2">
         <Label htmlFor="group-settings-owner">New owner</Label>
-        <Select id="group-settings-owner" name="targetUserId" defaultValue="" required>
+        <Select
+          id="group-settings-owner"
+          name="targetUserId"
+          defaultValue=""
+          required
+          disabled={disabled || pending}
+        >
           <option value="" disabled>
             Choose a member
           </option>
@@ -126,11 +134,14 @@ function TransferOwnershipForm({
         </Select>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" size="sm" variant="outline" disabled={pending}>
+        <Button type="submit" size="sm" variant="outline" disabled={disabled || pending}>
           {pending ? 'Transferring…' : 'Transfer ownership'}
         </Button>
         {transferred ? <span className="text-[11px] text-sage">Ownership transferred.</span> : null}
       </div>
+      {disabled ? (
+        <p className="text-[11px] text-ink-muted">Unarchive this group to transfer ownership.</p>
+      ) : null}
       <FormError message={state?.error} />
     </form>
   );
@@ -173,7 +184,11 @@ export function GroupSettings({
               group settings.
             </p>
             {transferTargets.length > 0 ? (
-              <TransferOwnershipForm groupId={groupId} targets={transferTargets} />
+              <TransferOwnershipForm
+                groupId={groupId}
+                targets={transferTargets}
+                disabled={archived}
+              />
             ) : (
               <p className="text-[12px] leading-relaxed text-ink-muted">
                 No other member has an account yet. Someone needs to join before you can transfer

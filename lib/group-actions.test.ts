@@ -357,6 +357,16 @@ describe('transferGroupOwnership', () => {
     expect(tx.groupMember.updateMany).not.toHaveBeenCalled();
   });
 
+  it('rejects the owner of an archived group without writing', async () => {
+    const tx = useTransaction(makeTx({ role: 'owner', archived: true }));
+
+    await expect(transferGroupOwnership(undefined, form())).resolves.toEqual({
+      error: 'Unarchive this group before transferring ownership.',
+    });
+    expect(tx.groupMember.update).not.toHaveBeenCalled();
+    expect(tx.groupMember.updateMany).not.toHaveBeenCalled();
+  });
+
   it('rejects a ghost target without writing', async () => {
     const tx = useTransaction(
       makeTx({
