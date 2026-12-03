@@ -18,6 +18,7 @@ import { resolveInvitesForEmail } from '@/lib/invites';
 import { createServerClient } from '@/lib/supabase';
 import { type Currency, validateCurrency } from '@/lib/currencies';
 import { isFutureExpenseDate, parseExpenseDate } from '@/lib/expense-date';
+import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { ineligibleNewParticipants, normalizeParticipantIds } from '@/lib/expense-participants';
 import { fetchExchangeRate } from '@/lib/rates';
 import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
@@ -30,7 +31,7 @@ import { affectedPairsForExpense, affectedPairsForExpenses } from '@/lib/settlem
 import { groupSettleAllTargets, type SettleTarget } from '@/lib/settlement-targets';
 import { planSettlementUnwind } from '@/lib/settlement-unwind';
 import { summarizePairCredits } from '@/lib/outstanding';
-import { rebuildPairAllocations, toCents } from '@/lib/settlements';
+import { rebuildPairAllocations, resetPayerSelfSplit, toCents } from '@/lib/settlements';
 
 /**
  * The payer's own share is never a debt: the rebuild reads splits pair-scoped,
@@ -1180,40 +1181,11 @@ export async function editExpense(_prev: unknown, formData: FormData) {
     return { error: "The payer's own share must be 0.00 — they covered the expense." };
   }
 
-  // Existing participants keep their place even if the contact/membership has
-  // since gone away; only people newly added to this expense are gated.
-  const existingIds = expense.splits.map((split) => split.userId);
-  const addedIds = finalParticipantIds.filter((id) => !existingIds.includes(id));
-
-  if (!expense.groupId && addedIds.length > 0) {
-    // Direct expenses only add people the viewer already has as contacts. The
-    // contact relation also proves the user row exists and is not soft-deleted.
-    const contactLinks = await db.contact.findMany({
-      where: {
-        ownerId: user.id,
-        contactId: { in: addedIds },
-        contact: { deletedAt: null },
-      },
-      select: { contactId: true },
-    });
-    const allowed = new Set([user.id, ...contactLinks.map((link) => link.contactId)]);
-    if (ineligibleNewParticipants(finalParticipantIds, existingIds, allowed).length > 0) {
-      return { error: 'You can only add people from your contacts.' };
-    }
-  }
-
-  // A payer change moves the creditor, so both the old pairs and the new ones
-  // must be rebuilt; otherwise the old creditor's pair keeps a phantom debt.
-  // A changed date can also reorder the pair's allocation order (oldest-first),
-  // so the rebuild covers it too.
-  const pairs = affectedPairsForExpenses([
-    expense,
-    { paidById: payerId, splits: finalParticipantIds.map((userId) => ({ userId })) },
-  ]);
-
   // One rebuild per pair, same remote-pooled-database budget as `createExpense`.
   const result = await db.$transaction(
     async (tx) => {
+      // Serialize with every other edit/delete of this expense. Group expenses
+      // use the group row; direct expenses have no group, so lock the expense.
       if (expense.groupId) {
         const locked = await lockGroupForWrite(tx, expense.groupId);
         if (!locked.ok) return locked;
@@ -1223,21 +1195,38 @@ export async function editExpense(_prev: unknown, formData: FormData) {
             error: 'This group is archived. Unarchive it to edit expenses.',
           };
         }
+      } else {
+        const locked = await lockExpenseForWrite(tx, expenseId);
+        if (!locked.ok) return locked;
       }
 
-      // Read the current split set inside the transaction so a concurrent edit
-      // (serialized by the group lock) cannot make an unchecked person "new".
-      const currentSplits = await tx.expenseSplit.findMany({
-        where: { expenseId },
-        select: { id: true, userId: true },
+      // Re-read the payer and split set after the lock: a concurrent edit may
+      // have moved the creditor or dropped a participant since the outer read.
+      const current = await tx.expense.findFirst({
+        where: {
+          id: expenseId,
+          deletedAt: null,
+          OR: [{ groupId: null }, { group: { deletedAt: null } }],
+        },
+        select: {
+          paidById: true,
+          splits: { select: { id: true, userId: true } },
+        },
       });
-      const currentIds = currentSplits.map((split) => split.userId);
+      if (
+        !current ||
+        (current.paidById !== user.id && !current.splits.some((split) => split.userId === user.id))
+      ) {
+        return { ok: false as const, error: 'Expense not found.' };
+      }
 
-      // Membership is read under the group lock, so an invite/unarchive race
-      // cannot let a non-member onto the split.
-      if (expense.groupId) {
-        const newIds = finalParticipantIds.filter((id) => !currentIds.includes(id));
-        if (newIds.length > 0) {
+      const currentIds = current.splits.map((split) => split.userId);
+      const newIds = finalParticipantIds.filter((id) => !currentIds.includes(id));
+
+      // New participants are gated on the fresh shape; existing ones stay
+      // eligible even if their contact/group membership has lapsed.
+      if (newIds.length > 0) {
+        if (expense.groupId) {
           const members = await tx.groupMember.findMany({
             where: { groupId: expense.groupId, userId: { in: newIds } },
             select: { userId: true },
@@ -1248,6 +1237,19 @@ export async function editExpense(_prev: unknown, formData: FormData) {
               ok: false as const,
               error: 'Only group members can be added to this group expense.',
             };
+          }
+        } else {
+          const contactLinks = await tx.contact.findMany({
+            where: {
+              ownerId: user.id,
+              contactId: { in: newIds },
+              contact: { deletedAt: null },
+            },
+            select: { contactId: true },
+          });
+          const allowed = new Set([user.id, ...contactLinks.map((link) => link.contactId)]);
+          if (ineligibleNewParticipants(finalParticipantIds, currentIds, allowed).length > 0) {
+            return { ok: false as const, error: 'You can only add people from your contacts.' };
           }
         }
       }
@@ -1263,15 +1265,32 @@ export async function editExpense(_prev: unknown, formData: FormData) {
           update: { amount: split.amount },
         });
       }
+
+      // A payer change turns the new payer's old borrower share into a
+      // self-share. No pair rebuild matches a self-share, so release its
+      // allocations and projection here before rebuilding.
+      if (current.paidById !== payerId) {
+        await resetPayerSelfSplit(tx, expenseId, payerId);
+      }
+
       // Removed participants: allocations restrict-delete their split, so they
       // go first. The rebuild then releases/reapplies every surviving payment.
       const finalIds = new Set(finalParticipantIds);
-      const doomedSplits = currentSplits.filter((split) => !finalIds.has(split.userId));
+      const doomedSplits = current.splits.filter((split) => !finalIds.has(split.userId));
       if (doomedSplits.length > 0) {
         const doomedIds = doomedSplits.map((split) => split.id);
         await tx.settlementAllocation.deleteMany({ where: { splitId: { in: doomedIds } } });
         await tx.expenseSplit.deleteMany({ where: { id: { in: doomedIds } } });
       }
+
+      // Old shapes: the fresh shape after the lock, plus the stale outer read so
+      // a pair dropped by a concurrent edit is still rebuilt. The submitted set
+      // is the new shape. A payer/date change reorders allocations too.
+      const pairs = affectedPairsForExpenses([
+        expense,
+        current,
+        { paidById: payerId, splits: finalParticipantIds.map((userId) => ({ userId })) },
+      ]);
 
       // The rebuild owns the settled-amount projection: new amounts re-open or
       // re-close each share from the surviving payments.

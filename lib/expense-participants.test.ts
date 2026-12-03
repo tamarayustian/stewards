@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { ineligibleNewParticipants, normalizeParticipantIds } from './expense-participants';
+import {
+  eligibleEditParticipants,
+  ineligibleNewParticipants,
+  normalizeParticipantIds,
+} from './expense-participants';
 
 describe('normalizeParticipantIds', () => {
   it('keeps the submitted order', () => {
@@ -45,5 +49,36 @@ describe('ineligibleNewParticipants', () => {
 
   it('treats every id as new when the expense has no splits yet', () => {
     expect(ineligibleNewParticipants(['friend', 'stranger'], [], ['friend'])).toEqual(['stranger']);
+  });
+});
+
+describe('eligibleEditParticipants', () => {
+  it('keeps a lapsed original participant re-addable', () => {
+    const base = [{ id: 'member', name: 'Member' }];
+    const original = [
+      { id: 'lapsed', name: 'Lapsed' },
+      { id: 'member', name: 'Old member name' },
+    ];
+
+    expect(eligibleEditParticipants(base, original, [])).toEqual([
+      { id: 'member', name: 'Member' },
+      { id: 'lapsed', name: 'Lapsed' },
+    ]);
+  });
+
+  it('excludes people already on the expense', () => {
+    expect(
+      eligibleEditParticipants(
+        [
+          { id: 'member', name: 'Member' },
+          { id: 'keep', name: 'Keep' },
+        ],
+        [{ id: 'lapsed', name: 'Lapsed' }],
+        ['keep'],
+      ),
+    ).toEqual([
+      { id: 'member', name: 'Member' },
+      { id: 'lapsed', name: 'Lapsed' },
+    ]);
   });
 });

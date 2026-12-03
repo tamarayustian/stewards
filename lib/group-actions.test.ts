@@ -31,7 +31,7 @@ vi.mock('@/lib/auth', () => ({ getCurrentUser: vi.fn() }));
 vi.mock('@/lib/invites', () => ({ resolveInvitesForEmail: vi.fn() }));
 vi.mock('@/lib/settlements', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/settlements')>();
-  return { ...actual, rebuildPairAllocations: vi.fn() };
+  return { ...actual, rebuildPairAllocations: vi.fn(), resetPayerSelfSplit: vi.fn() };
 });
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
@@ -39,7 +39,7 @@ vi.mock('next/headers', () => ({ cookies: vi.fn(), headers: vi.fn() }));
 
 import { getCurrentUser } from '@/lib/auth';
 import { Prisma } from '@/lib/generated/prisma/client';
-import { rebuildPairAllocations } from '@/lib/settlements';
+import { rebuildPairAllocations, resetPayerSelfSplit } from '@/lib/settlements';
 import {
   archiveGroup,
   cancelInvite,
@@ -73,6 +73,7 @@ type Tx = {
   };
   expense: {
     findMany: ReturnType<typeof vi.fn>;
+    findFirst: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
   };
@@ -92,6 +93,7 @@ type Tx = {
     deleteMany: ReturnType<typeof vi.fn>;
   };
   ledgerEvent: { create: ReturnType<typeof vi.fn> };
+  contact: { findMany: ReturnType<typeof vi.fn> };
   groupInvite: {
     findFirst: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
@@ -141,6 +143,7 @@ function makeTx(options: {
     },
     expense: {
       findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue({ id: 'expense-1', paidById: 'user-1', splits: [] }),
       update: vi.fn().mockResolvedValue({}),
     },
@@ -160,6 +163,7 @@ function makeTx(options: {
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     ledgerEvent: { create: vi.fn().mockResolvedValue({}) },
+    contact: { findMany: vi.fn().mockResolvedValue([]) },
     groupInvite: {
       findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue({}),
@@ -572,11 +576,28 @@ describe('editExpense (participant editing)', () => {
     splits: splits.map((userId) => ({ userId })),
   });
 
-  const editForm = (participantIds: string[], amounts: Record<string, string> = {}) =>
+  const directExpense = (splits: string[] = [VIEWER.id, PAYER]) => ({
+    groupId: null,
+    paidById: VIEWER.id,
+    splits: splits.map((userId) => ({ userId })),
+  });
+
+  // The in-transaction re-read has split ids and the payer as they exist after
+  // the lock.
+  const freshShape = (splits: string[] = [VIEWER.id, PAYER], paidById = VIEWER.id) => ({
+    paidById,
+    splits: splits.map((userId, index) => ({ id: `split-${index + 1}`, userId })),
+  });
+
+  const editForm = (
+    participantIds: string[],
+    amounts: Record<string, string> = {},
+    paidById = VIEWER.id,
+  ) =>
     fd({
       expenseId: 'expense-1',
       amount: '10.00',
-      paidById: VIEWER.id,
+      paidById,
       occurredAt: '2026-01-15',
       participantIds,
       [`amount_${VIEWER.id}`]: '0.00',
@@ -588,10 +609,7 @@ describe('editExpense (participant editing)', () => {
   it('lets a plain member edit splits on a group expense', async () => {
     fake.db.expense.findFirst.mockResolvedValue(groupExpense());
     const tx = useTransaction(makeTx({ role: 'member' }));
-    tx.expenseSplit.findMany.mockResolvedValue([
-      { id: 'split-1', userId: VIEWER.id },
-      { id: 'split-2', userId: PAYER },
-    ]);
+    tx.expense.findFirst.mockResolvedValue(freshShape());
 
     await editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '10.00' }));
 
@@ -601,16 +619,14 @@ describe('editExpense (participant editing)', () => {
     });
     expect(tx.expenseSplit.upsert).toHaveBeenCalledTimes(2);
     expect(tx.settlementAllocation.deleteMany).not.toHaveBeenCalled();
+    expect(resetPayerSelfSplit).not.toHaveBeenCalled();
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
   });
 
   it('adds a new group member to the split', async () => {
     fake.db.expense.findFirst.mockResolvedValue(groupExpense());
     const tx = useTransaction(makeTx({ role: 'member' }));
-    tx.expenseSplit.findMany.mockResolvedValue([
-      { id: 'split-1', userId: VIEWER.id },
-      { id: 'split-2', userId: PAYER },
-    ]);
+    tx.expense.findFirst.mockResolvedValue(freshShape());
     tx.groupMember.findMany.mockResolvedValue([
       { userId: VIEWER.id },
       { userId: PAYER },
@@ -635,11 +651,7 @@ describe('editExpense (participant editing)', () => {
   it('removes a participant and rebuilds their old pair', async () => {
     fake.db.expense.findFirst.mockResolvedValue(groupExpense([VIEWER.id, PAYER, 'user-3']));
     const tx = useTransaction(makeTx({ role: 'member' }));
-    tx.expenseSplit.findMany.mockResolvedValue([
-      { id: 'split-1', userId: VIEWER.id },
-      { id: 'split-2', userId: PAYER },
-      { id: 'split-3', userId: 'user-3' },
-    ]);
+    tx.expense.findFirst.mockResolvedValue(freshShape([VIEWER.id, PAYER, 'user-3']));
 
     await editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '10.00' }));
 
@@ -657,17 +669,43 @@ describe('editExpense (participant editing)', () => {
     fake.db.expense.findFirst.mockResolvedValue(groupExpense([VIEWER.id, PAYER, 'user-3']));
     const tx = useTransaction(makeTx({ role: 'member' }));
     // The split's allocation restricts deletion, so it must be released first.
-    tx.expenseSplit.findMany.mockResolvedValue([
-      { id: 'split-1', userId: VIEWER.id },
-      { id: 'split-2', userId: PAYER },
-      { id: 'split-3', userId: 'user-3' },
-    ]);
+    tx.expense.findFirst.mockResolvedValue(freshShape([VIEWER.id, PAYER, 'user-3']));
 
     await editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '10.00' }));
 
     expect(tx.settlementAllocation.deleteMany).toHaveBeenCalledWith({
       where: { splitId: { in: ['split-3'] } },
     });
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+  });
+
+  it('resets the fallback payer self-share when the payer changes', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense([VIEWER.id, PAYER, 'user-3']));
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.findFirst.mockResolvedValue(freshShape([VIEWER.id, PAYER, 'user-3']));
+
+    await editExpense(
+      undefined,
+      editForm([PAYER, 'user-3'], { [PAYER]: '0.00', 'user-3': '10.00' }, PAYER),
+    );
+
+    expect(resetPayerSelfSplit).toHaveBeenCalledWith(tx, 'expense-1', PAYER);
+    // The old payer's pair and the new payer's pairs all rebuild.
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, 'user-3');
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, PAYER, 'user-3');
+  });
+
+  it('includes a participant dropped by a concurrent edit in the rebuild', async () => {
+    // The outer read saw user-3; the locked re-read no longer does.
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense([VIEWER.id, PAYER, 'user-3']));
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.findFirst.mockResolvedValue(freshShape([VIEWER.id, PAYER]));
+
+    await editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '10.00' }));
+
+    expect(tx.settlementAllocation.deleteMany).not.toHaveBeenCalled();
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, 'user-3');
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
   });
 
@@ -702,10 +740,7 @@ describe('editExpense (participant editing)', () => {
   it('rejects a new participant who is not a group member', async () => {
     fake.db.expense.findFirst.mockResolvedValue(groupExpense());
     const tx = useTransaction(makeTx({ role: 'member' }));
-    tx.expenseSplit.findMany.mockResolvedValue([
-      { id: 'split-1', userId: VIEWER.id },
-      { id: 'split-2', userId: PAYER },
-    ]);
+    tx.expense.findFirst.mockResolvedValue(freshShape());
     tx.groupMember.findMany.mockResolvedValue([{ userId: VIEWER.id }, { userId: PAYER }]);
 
     await expect(
@@ -721,13 +756,10 @@ describe('editExpense (participant editing)', () => {
   });
 
   it('rejects a new direct participant who is not a contact', async () => {
-    fake.db.expense.findFirst.mockResolvedValue({
-      groupId: null,
-      paidById: VIEWER.id,
-      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
-    });
-    fake.db.contact.findMany.mockResolvedValue([]);
-    useTransaction(makeTx({ role: 'member' }));
+    fake.db.expense.findFirst.mockResolvedValue(directExpense());
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.findFirst.mockResolvedValue(freshShape());
+    tx.contact.findMany.mockResolvedValue([]);
 
     await expect(
       editExpense(
@@ -735,17 +767,14 @@ describe('editExpense (participant editing)', () => {
         editForm([VIEWER.id, PAYER, 'stranger'], { [PAYER]: '6.00', stranger: '4.00' }),
       ),
     ).resolves.toEqual({ error: 'You can only add people from your contacts.' });
-    expect(fake.db.$transaction).not.toHaveBeenCalled();
+    expect(tx.expense.update).not.toHaveBeenCalled();
   });
 
   it('adds a contact to a direct expense', async () => {
-    fake.db.expense.findFirst.mockResolvedValue({
-      groupId: null,
-      paidById: VIEWER.id,
-      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
-    });
-    fake.db.contact.findMany.mockResolvedValue([{ contactId: 'friend-1' }]);
+    fake.db.expense.findFirst.mockResolvedValue(directExpense());
     const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.findFirst.mockResolvedValue(freshShape());
+    tx.contact.findMany.mockResolvedValue([{ contactId: 'friend-1' }]);
 
     await editExpense(
       undefined,

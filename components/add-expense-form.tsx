@@ -16,6 +16,7 @@ import { useAddFriend } from '@/components/use-add-friend';
 import { useInviteLink } from '@/components/use-invite-link';
 import { CURRENCIES, type Currency, validateCurrency } from '@/lib/currencies';
 import { expenseDateMax, localExpenseDateKey } from '@/lib/expense-date';
+import { eligibleEditParticipants } from '@/lib/expense-participants';
 import { formatMoney } from '@/lib/money';
 import { fetchExchangeRate } from '@/lib/rates';
 import { equalAmounts, formatAmount, totalCents } from '@/lib/splits';
@@ -59,6 +60,7 @@ interface Participant {
 export function AddExpenseForm({
   groups,
   users,
+  groupMembersForEdit,
   currentUserId,
   initialExpense,
   homeCurrency = 'HKD',
@@ -66,6 +68,8 @@ export function AddExpenseForm({
 }: {
   groups: GroupOption[];
   users: UserOption[];
+  /** The edited expense's current group members, independent of viewer membership. */
+  groupMembersForEdit?: MemberOption[];
   currentUserId: string;
   initialExpense?: InitialExpense;
   homeCurrency?: Currency;
@@ -187,24 +191,23 @@ export function AddExpenseForm({
     ...participants.filter((p) => p.id !== currentUserId),
   ];
 
-  // People who can be added to this expense, never people already on it. Group
-  // edits offer members; direct edits offer the viewer's contacts.
+  // People who can be added, never people already on the expense. Group edits
+  // use the expense group's members even if the viewer has lapsed out of it;
+  // every original participant stays removable/re-addable in this session.
   const eligibleEditPeople: Participant[] = (() => {
     if (!initialExpense) return [];
-    const pool: Participant[] =
+    const base: Participant[] =
       mode === 'group'
-        ? (selectedGroup?.members ?? []).map((m) => ({
+        ? (groupMembersForEdit ?? selectedGroup?.members ?? []).map((m) => ({
             id: m.id,
             name: m.id === currentUserId ? 'You' : m.name,
           }))
         : [{ id: currentUserId, name: 'You' }, ...friends.map((f) => ({ id: f.id, name: f.name }))];
-    const included = new Set(editParticipantState.map((p) => p.id));
-    const seen = new Set<string>();
-    return pool.filter((person) => {
-      if (included.has(person.id) || seen.has(person.id)) return false;
-      seen.add(person.id);
-      return true;
-    });
+    return eligibleEditParticipants(
+      base,
+      initialExpense.participants,
+      editParticipantState.map((person) => person.id),
+    );
   })();
 
   const removedParticipants = initialExpense

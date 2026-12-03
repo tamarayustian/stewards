@@ -37,7 +37,17 @@ export default async function EditExpensePage({ params }: { params: Promise<{ id
     redirect(`/people/${expense.groupId}`);
   }
 
-  const [groups, users] = await Promise.all([listGroups(user.id), listUsersForDirect(user.id)]);
+  const [groups, users, editGroupMembers] = await Promise.all([
+    listGroups(user.id),
+    listUsersForDirect(user.id),
+    expense.groupId
+      ? db.groupMember.findMany({
+          where: { groupId: expense.groupId },
+          select: { user: { select: { id: true, name: true } } },
+          orderBy: { joinedAt: 'asc' },
+        })
+      : Promise.resolve([]),
+  ]);
 
   const profile = await db.user.findUnique({ where: { id: user.id }, select: { currency: true } });
   const homeCurrency = (profile?.currency ?? 'HKD') as Currency;
@@ -68,6 +78,10 @@ export default async function EditExpensePage({ params }: { params: Promise<{ id
         <AddExpenseForm
           groups={groups.filter((group) => !group.archived)}
           users={users}
+          groupMembersForEdit={editGroupMembers.map((member) => ({
+            id: member.user.id,
+            name: member.user.name,
+          }))}
           currentUserId={user.id}
           initialExpense={initialExpense}
           homeCurrency={homeCurrency}

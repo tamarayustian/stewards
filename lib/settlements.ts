@@ -168,6 +168,31 @@ type PairSplitRow = Prisma.ExpenseSplitGetPayload<{ select: typeof pairSplitSele
 type PairSettlementRow = Prisma.SettlementGetPayload<{ select: typeof pairSettlementSelect }>;
 
 /**
+ * The payer's own split is a self-share: `pairSplitSelect` can never match it,
+ * so no pair rebuild will clear a projection left on it. When an edit moves the
+ * payer, the new payer's old borrower split keeps its `settledAmount`/`settledAt`
+ * and allocations unless this runs. Release those allocations and reset the
+ * cache so the self-share agrees with the ledger. Run before the pair rebuilds.
+ */
+export async function resetPayerSelfSplit(
+  tx: Prisma.TransactionClient,
+  expenseId: string,
+  payerId: string,
+): Promise<void> {
+  const split = await tx.expenseSplit.findUnique({
+    where: { expenseId_userId: { expenseId, userId: payerId } },
+    select: { id: true },
+  });
+  if (!split) return;
+
+  await tx.settlementAllocation.deleteMany({ where: { splitId: split.id } });
+  await tx.expenseSplit.update({
+    where: { id: split.id },
+    data: { settledAmount: new PrismaValue.Decimal(0), settledAt: null },
+  });
+}
+
+/**
  * Rebuild one pair's allocations and settled-amount cache inside the caller's
  * transaction. The caller is responsible for committing; any throw rolls the
  * whole pair back.

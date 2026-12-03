@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { Prisma } from '@/lib/generated/prisma/client';
 
 import {
   nextSettledAt,
   pairSettlementSelect,
+  resetPayerSelfSplit,
   settlementPairKey,
   toAllocationPayment,
   toAllocationSplit,
+  toCents,
 } from './settlements';
 import { allocateSettlements } from './settlement-allocation';
 
@@ -249,5 +252,55 @@ describe('nextSettledAt', () => {
     expect(nextSettledAt({ current: original, settledCents: 1000, amountCents: 1000, now })).toBe(
       original,
     );
+  });
+});
+
+describe('resetPayerSelfSplit', () => {
+  it('releases the self-split allocations before zeroing its projection', async () => {
+    const order: string[] = [];
+    const tx = {
+      expenseSplit: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'split-payer' }),
+        update: vi.fn(async ({ data }: { data: { settledAmount: unknown } }) => {
+          order.push('update');
+          expect(toCents(data.settledAmount as never)).toBe(0);
+        }),
+      },
+      settlementAllocation: {
+        deleteMany: vi.fn(async () => {
+          order.push('delete');
+        }),
+      },
+    } as unknown as Prisma.TransactionClient;
+
+    await resetPayerSelfSplit(tx, 'expense-1', 'payer-1');
+
+    expect(tx.expenseSplit.findUnique).toHaveBeenCalledWith({
+      where: { expenseId_userId: { expenseId: 'expense-1', userId: 'payer-1' } },
+      select: { id: true },
+    });
+    expect(tx.settlementAllocation.deleteMany).toHaveBeenCalledWith({
+      where: { splitId: 'split-payer' },
+    });
+    expect(tx.expenseSplit.update).toHaveBeenCalledWith({
+      where: { id: 'split-payer' },
+      data: { settledAmount: expect.anything(), settledAt: null },
+    });
+    expect(order).toEqual(['delete', 'update']);
+  });
+
+  it('does nothing when the payer has no split', async () => {
+    const tx = {
+      expenseSplit: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        update: vi.fn(),
+      },
+      settlementAllocation: { deleteMany: vi.fn() },
+    } as unknown as Prisma.TransactionClient;
+
+    await resetPayerSelfSplit(tx, 'expense-1', 'payer-1');
+
+    expect(tx.settlementAllocation.deleteMany).not.toHaveBeenCalled();
+    expect(tx.expenseSplit.update).not.toHaveBeenCalled();
   });
 });

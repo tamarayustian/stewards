@@ -11,6 +11,27 @@
 
 export type ParticipantSetResult = { ok: true; ids: string[] } | { ok: false; error: string };
 
+export type PersonOption = { id: string; name: string };
+
+/**
+ * Re-add pool for the edit form: eligible people first (fresh names), then any
+ * original participant not in that pool. That keeps a lapsed member/contact
+ * removable and re-addable in the same edit session.
+ */
+export function eligibleEditParticipants(
+  base: PersonOption[],
+  original: PersonOption[],
+  includedIds: Iterable<string>,
+): PersonOption[] {
+  const included = new Set(includedIds);
+  const seen = new Set<string>();
+  return [...base, ...original].filter((person) => {
+    if (included.has(person.id) || seen.has(person.id)) return false;
+    seen.add(person.id);
+    return true;
+  });
+}
+
 export function normalizeParticipantIds(raw: string[]): ParticipantSetResult {
   const ids = raw.filter(Boolean);
   if (ids.length === 0) {
