@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useActionState, useEffect, useState, useSyncExternalStore } from 'react';
+import { X } from 'lucide-react';
 
 import { createExpense, editExpense } from '@/app/(app)/actions';
 import { Button } from '@/components/ui/button';
@@ -87,6 +88,12 @@ export function AddExpenseForm({
       ? initialExpense.participants.filter((p) => p.id !== currentUserId).map((p) => p.id)
       : [],
   );
+  // Editing owns its participant set: add/remove is allowed, and the payer is
+  // kept inside it. Create mode derives the set from the mode instead.
+  const [editParticipantState, setEditParticipantState] = useState<Participant[]>(
+    initialExpense?.participants ?? [],
+  );
+  const [addPick, setAddPick] = useState('');
   const [friends, setFriends] = useState<UserOption[]>(users);
   const [showAddFriend, setShowAddFriend] = useState(false);
   const [totalAmount, setTotalAmount] = useState(initialExpense?.amount ?? '');
@@ -99,7 +106,11 @@ export function AddExpenseForm({
   });
   const [note, setNote] = useState(initialExpense?.note ?? '');
   const [occurredAt, setOccurredAt] = useState(initialExpense?.occurredAt ?? '');
-  const today = useSyncExternalStore(() => () => {}, () => localExpenseDateKey(), () => '');
+  const today = useSyncExternalStore(
+    () => () => {},
+    () => localExpenseDateKey(),
+    () => '',
+  );
   const dateMax = expenseDateMax(today, initialExpense?.occurredAt);
   const [customized, setCustomized] = useState(Boolean(initialExpense));
   const [payerId, setPayerId] = useState<string>(initialExpense?.paidById ?? currentUserId);
@@ -163,17 +174,44 @@ export function AddExpenseForm({
     name: m.id === currentUserId ? 'You' : m.name,
   }));
 
-  // Editing locks the participant set to the expense's original splits.
   const participants: Participant[] = initialExpense
-    ? initialExpense.participants
+    ? editParticipantState
     : mode === 'group'
       ? groupParticipants
       : directParticipants;
 
+  // The payer select only ever offers the current participant set, so a
+  // removed payer cannot be submitted.
   const payerOptions: Participant[] = [
-    { id: currentUserId, name: 'You' },
+    ...participants.filter((p) => p.id === currentUserId),
     ...participants.filter((p) => p.id !== currentUserId),
   ];
+
+  // People who can be added to this expense, never people already on it. Group
+  // edits offer members; direct edits offer the viewer's contacts.
+  const eligibleEditPeople: Participant[] = (() => {
+    if (!initialExpense) return [];
+    const pool: Participant[] =
+      mode === 'group'
+        ? (selectedGroup?.members ?? []).map((m) => ({
+            id: m.id,
+            name: m.id === currentUserId ? 'You' : m.name,
+          }))
+        : [{ id: currentUserId, name: 'You' }, ...friends.map((f) => ({ id: f.id, name: f.name }))];
+    const included = new Set(editParticipantState.map((p) => p.id));
+    const seen = new Set<string>();
+    return pool.filter((person) => {
+      if (included.has(person.id) || seen.has(person.id)) return false;
+      seen.add(person.id);
+      return true;
+    });
+  })();
+
+  const removedParticipants = initialExpense
+    ? initialExpense.participants.filter(
+        (person) => !editParticipantState.some((current) => current.id === person.id),
+      )
+    : [];
 
   // The payer must be one of the people in the split. Returns the payer id that
   // will be in effect after this change, so the equal split can be spread with
@@ -181,11 +219,11 @@ export function AddExpenseForm({
   // split against the stale id and hand a share to the viewer's read-only row,
   // which is never submitted.
   function resolvePayer(nextParticipants: Participant[]): string {
-    if (payerId !== currentUserId && !nextParticipants.some((p) => p.id === payerId)) {
-      setPayerId(currentUserId);
-      return currentUserId;
-    }
-    return payerId;
+    if (nextParticipants.some((p) => p.id === payerId)) return payerId;
+    const fallback =
+      nextParticipants.find((p) => p.id === currentUserId)?.id ?? nextParticipants[0]?.id ?? '';
+    setPayerId(fallback);
+    return fallback;
   }
 
   function chooseMode(next: Mode) {
@@ -236,6 +274,32 @@ export function AddExpenseForm({
     }
   }
 
+  function removeParticipant(id: string) {
+    const next = editParticipantState.filter((person) => person.id !== id);
+    setEditParticipantState(next);
+    const payer = resolvePayer(next);
+    setAmounts((prev) => {
+      if (customized) {
+        const nextAmounts = { ...prev };
+        delete nextAmounts[id];
+        return nextAmounts;
+      }
+      return equalAmounts(next, totalAmount, payer);
+    });
+  }
+
+  function addParticipant(id: string) {
+    const person = eligibleEditPeople.find((candidate) => candidate.id === id);
+    if (!person) return;
+    setEditParticipantState((prev) =>
+      prev.some((current) => current.id === person.id) ? prev : [...prev, person],
+    );
+    // A newly added participant starts at 0.00; the user assigns their share
+    // (or uses Split equally) instead of silently changing everyone else's.
+    setAmounts((prev) => ({ ...prev, [person.id]: '0.00' }));
+    setAddPick('');
+  }
+
   function selectGroup(id: string) {
     setSelectedGroupId(id);
     const group = groups.find((g) => g.id === id);
@@ -253,7 +317,7 @@ export function AddExpenseForm({
   }
 
   function participantsRefresh(): Participant[] {
-    if (initialExpense) return participants;
+    if (initialExpense) return editParticipantState;
     return mode === 'group'
       ? groupParticipants
       : [
@@ -381,7 +445,14 @@ export function AddExpenseForm({
 
   return (
     <form action={action} className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_346px] lg:items-start">
-      {initialExpense && <input type="hidden" name="expenseId" value={initialExpense.id} />}
+      {initialExpense && (
+        <>
+          <input type="hidden" name="expenseId" value={initialExpense.id} />
+          {participants.map((person) => (
+            <input key={person.id} type="hidden" name="participantIds" value={person.id} />
+          ))}
+        </>
+      )}
 
       <div className="min-w-0 border-t-2 border-ink">
         <section className="border-b border-line py-5">
@@ -642,6 +713,16 @@ export function AddExpenseForm({
                   <span className="num text-[11px] text-ink-muted">
                     Paid · {CURRENCIES[currency].symbol}0.00
                   </span>
+                  {initialExpense && (
+                    <button
+                      type="button"
+                      onClick={() => removeParticipant(p.id)}
+                      aria-label={`Remove ${p.name}`}
+                      className="text-ink-muted transition-colors hover:text-rust"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div key={p.id} className="flex items-center gap-3 py-2.5">
@@ -662,10 +743,63 @@ export function AddExpenseForm({
                       className="num w-24 border-0 bg-transparent p-0 text-right text-[13px] text-ink outline-none placeholder:text-ink-muted/40"
                     />
                   </div>
+                  {initialExpense && (
+                    <button
+                      type="button"
+                      onClick={() => removeParticipant(p.id)}
+                      aria-label={`Remove ${p.name}`}
+                      className="text-ink-muted transition-colors hover:text-rust"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  )}
                 </div>
               ),
             )}
           </div>
+
+          {initialExpense && (
+            <div className="mt-3 border border-line bg-soft p-3">
+              <p className="eyebrow">Participants</p>
+              {eligibleEditPeople.length > 0 ? (
+                <div className="mt-2 flex items-center gap-2">
+                  <Select
+                    variant="compact"
+                    aria-label="Add participant"
+                    value={addPick}
+                    onChange={(e) => setAddPick(e.target.value)}
+                    className="min-w-0 flex-1"
+                  >
+                    <option value="">Choose someone to add</option>
+                    {eligibleEditPeople.map((person) => (
+                      <option key={person.id} value={person.id}>
+                        {person.name}
+                      </option>
+                    ))}
+                  </Select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => addParticipant(addPick)}
+                    disabled={!addPick}
+                  >
+                    Add
+                  </Button>
+                </div>
+              ) : (
+                <p className="mt-1 text-[11px] text-ink-muted">
+                  Everyone eligible is already included.
+                </p>
+              )}
+              {removedParticipants.length > 0 && (
+                <p className="mt-2 border border-rust/30 bg-rust/10 px-2.5 py-2 text-[11.5px] leading-snug text-rust">
+                  Removing {removedParticipants.map((person) => person.name).join(', ')} is allowed.
+                  Their share will be reallocated across the remaining people, and any payments
+                  already settled against it may move to another share or become credit.
+                </p>
+              )}
+            </div>
+          )}
           {balancePreview && (
             <p
               className={`mt-3 px-3 py-2 text-[12.5px] font-medium ${

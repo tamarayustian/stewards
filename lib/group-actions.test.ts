@@ -20,6 +20,7 @@ const fake = vi.hoisted(() => {
     $transaction: vi.fn(),
     group: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
     user: { findUnique: vi.fn() },
+    contact: { findMany: vi.fn() },
     expense: { findFirst: vi.fn() },
   };
   return { db };
@@ -66,6 +67,7 @@ type Tx = {
   group: { update: ReturnType<typeof vi.fn> };
   groupMember: {
     findFirst: ReturnType<typeof vi.fn>;
+    findMany: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
   };
@@ -78,13 +80,17 @@ type Tx = {
     findUnique: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     upsert: ReturnType<typeof vi.fn>;
+    deleteMany: ReturnType<typeof vi.fn>;
   };
   settlement: {
     create: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
   };
-  settlementAllocation: { findMany: ReturnType<typeof vi.fn> };
+  settlementAllocation: {
+    findMany: ReturnType<typeof vi.fn>;
+    deleteMany: ReturnType<typeof vi.fn>;
+  };
   ledgerEvent: { create: ReturnType<typeof vi.fn> };
   groupInvite: {
     findFirst: ReturnType<typeof vi.fn>;
@@ -129,6 +135,7 @@ function makeTx(options: {
     group: { update: vi.fn().mockResolvedValue({}) },
     groupMember: {
       findFirst: vi.fn(async () => membershipLookups[lookup++] ?? null),
+      findMany: vi.fn().mockResolvedValue([]),
       update: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
@@ -141,13 +148,17 @@ function makeTx(options: {
       findUnique: vi.fn().mockResolvedValue({ amount: dec(10), settledAmount: dec(0) }),
       findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({}),
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     settlement: {
       create: vi.fn().mockResolvedValue(settlementRow()),
       findMany: vi.fn().mockResolvedValue([]),
       update: vi.fn().mockResolvedValue(settlementRow({ deletedAt: new Date() })),
     },
-    settlementAllocation: { findMany: vi.fn().mockResolvedValue([]) },
+    settlementAllocation: {
+      findMany: vi.fn().mockResolvedValue([]),
+      deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
     ledgerEvent: { create: vi.fn().mockResolvedValue({}) },
     groupInvite: {
       findFirst: vi.fn().mockResolvedValue(null),
@@ -162,9 +173,15 @@ function useTransaction(tx: Tx) {
   return tx;
 }
 
-function fd(entries: Record<string, string>): FormData {
+function fd(entries: Record<string, string | string[]>): FormData {
   const form = new FormData();
-  for (const [key, value] of Object.entries(entries)) form.set(key, value);
+  for (const [key, value] of Object.entries(entries)) {
+    if (Array.isArray(value)) {
+      for (const item of value) form.append(key, item);
+    } else {
+      form.set(key, value);
+    }
+  }
   return form;
 }
 
@@ -175,6 +192,7 @@ beforeEach(() => {
   fake.db.expense.findFirst.mockReset();
   fake.db.group.findFirst.mockReset();
   fake.db.user.findUnique.mockReset();
+  fake.db.contact.findMany.mockReset();
   vi.mocked(getCurrentUser).mockResolvedValue(VIEWER);
   fake.db.group.create.mockResolvedValue({ id: GROUP });
 });
@@ -547,33 +565,220 @@ describe('deleteExpense (member retention)', () => {
   });
 });
 
-describe('editExpense (member retention)', () => {
-  it('lets a plain member edit splits on a group expense', async () => {
-    fake.db.expense.findFirst.mockResolvedValue({
-      groupId: GROUP,
-      paidById: VIEWER.id,
-      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
-    });
-    const tx = useTransaction(makeTx({ role: 'member' }));
+describe('editExpense (participant editing)', () => {
+  const groupExpense = (splits: string[] = [VIEWER.id, PAYER]) => ({
+    groupId: GROUP,
+    paidById: VIEWER.id,
+    splits: splits.map((userId) => ({ userId })),
+  });
 
-    await editExpense(
-      undefined,
-      fd({
-        expenseId: 'expense-1',
-        amount: '10.00',
-        paidById: VIEWER.id,
-        occurredAt: '2026-01-15',
-        [`amount_${VIEWER.id}`]: '0.00',
-        [`amount_${PAYER}`]: '10.00',
-      }),
-    );
+  const editForm = (participantIds: string[], amounts: Record<string, string> = {}) =>
+    fd({
+      expenseId: 'expense-1',
+      amount: '10.00',
+      paidById: VIEWER.id,
+      occurredAt: '2026-01-15',
+      participantIds,
+      [`amount_${VIEWER.id}`]: '0.00',
+      ...Object.fromEntries(
+        Object.entries(amounts).map(([userId, amount]) => [`amount_${userId}`, amount]),
+      ),
+    });
+
+  it('lets a plain member edit splits on a group expense', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expenseSplit.findMany.mockResolvedValue([
+      { id: 'split-1', userId: VIEWER.id },
+      { id: 'split-2', userId: PAYER },
+    ]);
+
+    await editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '10.00' }));
 
     expect(tx.expense.update).toHaveBeenCalledWith({
       where: { id: 'expense-1' },
       data: expect.objectContaining({ paidById: VIEWER.id }),
     });
     expect(tx.expenseSplit.upsert).toHaveBeenCalledTimes(2);
+    expect(tx.settlementAllocation.deleteMany).not.toHaveBeenCalled();
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+  });
+
+  it('adds a new group member to the split', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expenseSplit.findMany.mockResolvedValue([
+      { id: 'split-1', userId: VIEWER.id },
+      { id: 'split-2', userId: PAYER },
+    ]);
+    tx.groupMember.findMany.mockResolvedValue([
+      { userId: VIEWER.id },
+      { userId: PAYER },
+      { userId: 'user-3' },
+    ]);
+
+    await editExpense(
+      undefined,
+      editForm([VIEWER.id, PAYER, 'user-3'], { [PAYER]: '6.00', 'user-3': '4.00' }),
+    );
+
+    expect(tx.expenseSplit.upsert).toHaveBeenCalledTimes(3);
+    expect(tx.expenseSplit.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ userId: 'user-3', amount: dec(4) }),
+      }),
+    );
+    expect(tx.expenseSplit.deleteMany).not.toHaveBeenCalled();
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, 'user-3');
+  });
+
+  it('removes a participant and rebuilds their old pair', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense([VIEWER.id, PAYER, 'user-3']));
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expenseSplit.findMany.mockResolvedValue([
+      { id: 'split-1', userId: VIEWER.id },
+      { id: 'split-2', userId: PAYER },
+      { id: 'split-3', userId: 'user-3' },
+    ]);
+
+    await editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '10.00' }));
+
+    expect(tx.settlementAllocation.deleteMany).toHaveBeenCalledWith({
+      where: { splitId: { in: ['split-3'] } },
+    });
+    expect(tx.expenseSplit.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ['split-3'] } },
+    });
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, 'user-3');
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+  });
+
+  it('removes a settled share and lets the rebuild reallocate its payment', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense([VIEWER.id, PAYER, 'user-3']));
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    // The split's allocation restricts deletion, so it must be released first.
+    tx.expenseSplit.findMany.mockResolvedValue([
+      { id: 'split-1', userId: VIEWER.id },
+      { id: 'split-2', userId: PAYER },
+      { id: 'split-3', userId: 'user-3' },
+    ]);
+
+    await editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '10.00' }));
+
+    expect(tx.settlementAllocation.deleteMany).toHaveBeenCalledWith({
+      where: { splitId: { in: ['split-3'] } },
+    });
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+  });
+
+  it('rejects a payer outside the submitted participant set', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    useTransaction(makeTx({ role: 'member' }));
+
+    await expect(editExpense(undefined, editForm([PAYER], { [PAYER]: '10.00' }))).resolves.toEqual({
+      error: 'The payer must be part of this expense.',
+    });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects an empty participant set', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+
+    await expect(editExpense(undefined, editForm([]))).resolves.toEqual({
+      error: 'Choose at least one person to include.',
+    });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects duplicate participant ids', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+
+    await expect(
+      editExpense(undefined, editForm([VIEWER.id, PAYER, PAYER], { [PAYER]: '10.00' })),
+    ).resolves.toEqual({ error: 'Each person can appear only once.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a new participant who is not a group member', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expenseSplit.findMany.mockResolvedValue([
+      { id: 'split-1', userId: VIEWER.id },
+      { id: 'split-2', userId: PAYER },
+    ]);
+    tx.groupMember.findMany.mockResolvedValue([{ userId: VIEWER.id }, { userId: PAYER }]);
+
+    await expect(
+      editExpense(
+        undefined,
+        editForm([VIEWER.id, PAYER, 'stranger'], { [PAYER]: '6.00', stranger: '4.00' }),
+      ),
+    ).resolves.toEqual({
+      error: 'Only group members can be added to this group expense.',
+    });
+    expect(tx.expense.update).not.toHaveBeenCalled();
+    expect(tx.expenseSplit.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects a new direct participant who is not a contact', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: null,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+    fake.db.contact.findMany.mockResolvedValue([]);
+    useTransaction(makeTx({ role: 'member' }));
+
+    await expect(
+      editExpense(
+        undefined,
+        editForm([VIEWER.id, PAYER, 'stranger'], { [PAYER]: '6.00', stranger: '4.00' }),
+      ),
+    ).resolves.toEqual({ error: 'You can only add people from your contacts.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('adds a contact to a direct expense', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: null,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+    fake.db.contact.findMany.mockResolvedValue([{ contactId: 'friend-1' }]);
+    const tx = useTransaction(makeTx({ role: 'member' }));
+
+    await editExpense(
+      undefined,
+      editForm([VIEWER.id, PAYER, 'friend-1'], { [PAYER]: '6.00', 'friend-1': '4.00' }),
+    );
+
+    expect(tx.expenseSplit.upsert).toHaveBeenCalledTimes(3);
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, 'friend-1');
+  });
+
+  it('rejects splits that do not add up to the total', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    useTransaction(makeTx({ role: 'member' }));
+
+    await expect(
+      editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '9.00' })),
+    ).resolves.toEqual({
+      error: 'Splits must add up to 10.00. They total 9.00.',
+    });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects an edit on an archived group before any write', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    const tx = useTransaction(makeTx({ role: 'member', archived: true }));
+
+    await expect(
+      editExpense(undefined, editForm([VIEWER.id, PAYER], { [PAYER]: '10.00' })),
+    ).resolves.toEqual({
+      error: 'This group is archived. Unarchive it to edit expenses.',
+    });
+    expect(tx.expense.update).not.toHaveBeenCalled();
+    expect(tx.expenseSplit.upsert).not.toHaveBeenCalled();
   });
 });
 
