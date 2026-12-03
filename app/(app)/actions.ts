@@ -514,9 +514,16 @@ export async function unsettleExpense(_prev: unknown, formData: FormData) {
     async (tx) => {
       const before = await tx.expenseSplit.findUnique({
         where: { id: split.id },
-        select: { amount: true, settledAmount: true },
+        select: { amount: true, settledAmount: true, expense: { select: { paidById: true } } },
       });
       if (!before) {
+        return null;
+      }
+
+      // A concurrent payer edit can turn the tapped split into a self-share or
+      // move the creditor. Re-check after the read; the rebuild below uses this
+      // fresh payer, never the outer read.
+      if (before.expense.paidById !== expense.paidById || before.expense.paidById === splitUserId) {
         return null;
       }
 
@@ -589,7 +596,7 @@ export async function unsettleExpense(_prev: unknown, formData: FormData) {
         });
       }
 
-      await rebuildPairAllocations(tx, expense.paidById, splitUserId);
+      await rebuildPairAllocations(tx, before.expense.paidById, splitUserId);
 
       // The rebuild re-applies the remaining payments and any pair credit, so the
       // share is only open again if its projection actually moved. Never report

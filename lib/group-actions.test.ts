@@ -1131,8 +1131,16 @@ describe('unsettleExpense (member retention)', () => {
     });
     const tx = useTransaction(makeTx({ role: 'member' }));
     tx.expenseSplit.findUnique
-      .mockResolvedValueOnce({ amount: dec(10), settledAmount: dec(10) })
-      .mockResolvedValueOnce({ amount: dec(10), settledAmount: dec(0) });
+      .mockResolvedValueOnce({
+        amount: dec(10),
+        settledAmount: dec(10),
+        expense: { paidById: PAYER },
+      })
+      .mockResolvedValueOnce({
+        amount: dec(10),
+        settledAmount: dec(0),
+        expense: { paidById: PAYER },
+      });
     tx.settlementAllocation.findMany
       .mockResolvedValueOnce([{ settlementId: 'settlement-1' }])
       .mockResolvedValueOnce([{ settlementId: 'settlement-1', splitId: 'split-1' }]);
@@ -1179,6 +1187,31 @@ describe('unsettleExpense (member retention)', () => {
     expect(fake.db.$transaction).not.toHaveBeenCalled();
     expect(tx.settlement.update).not.toHaveBeenCalled();
   });
+
+  it.each([VIEWER.id, 'user-3'])(
+    'refuses to un-settle when a concurrent edit moved the payer to %s',
+    async (freshPayerId) => {
+      fake.db.expense.findFirst.mockResolvedValue({
+        paidById: PAYER,
+        splits: [{ id: 'split-1', userId: VIEWER.id }],
+      });
+      const tx = useTransaction(makeTx({ role: 'member' }));
+      tx.expenseSplit.findUnique.mockResolvedValue({
+        amount: dec(10),
+        settledAmount: dec(10),
+        expense: { paidById: freshPayerId },
+      });
+      tx.settlementAllocation.findMany.mockResolvedValueOnce([{ settlementId: 'settlement-1' }]);
+      tx.settlement.findMany.mockResolvedValue([settlementRow()]);
+
+      await expect(unsettleExpense(undefined, fd({ expenseId: 'expense-1' }))).resolves.toEqual({
+        error: 'Nothing to un-settle on this expense.',
+      });
+      expect(tx.settlement.update).not.toHaveBeenCalled();
+      expect(tx.ledgerEvent.create).not.toHaveBeenCalled();
+      expect(rebuildPairAllocations).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('settleAll (member retention)', () => {
