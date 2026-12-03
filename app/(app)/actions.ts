@@ -415,7 +415,7 @@ export async function settleExpense(_prev: unknown, formData: FormData) {
     return { error: 'Nothing to settle on this expense.' };
   }
 
-  await db.$transaction(
+  const result = await db.$transaction(
     async (tx) => {
       // Same rows and order as `rebuildPairAllocations`' lock, so the rebuild
       // below re-enters them in the same order instead of creating a cycle. A
@@ -430,12 +430,23 @@ export async function settleExpense(_prev: unknown, formData: FormData) {
 
       const fresh = await tx.expenseSplit.findUnique({
         where: { id: split.id },
-        select: { amount: true, settledAmount: true },
+        select: {
+          amount: true,
+          settledAmount: true,
+          expense: { select: { paidById: true } },
+        },
       });
-      if (!fresh) return;
+      if (!fresh) return { ok: true as const };
+
+      // A concurrent edit can move the creditor after the outer read. A payment
+      // against the stale payer would point at the wrong pair, and the tapped
+      // share may now be the payer's own (a self-share is never settleable).
+      if (fresh.expense.paidById !== expense.paidById || fresh.expense.paidById === splitUserId) {
+        return { ok: false as const };
+      }
 
       const stillOwed = fresh.amount.minus(fresh.settledAmount);
-      if (stillOwed.lte(0)) return;
+      if (stillOwed.lte(0)) return { ok: true as const };
 
       await writeSettlement(tx, {
         fromUserId: splitUserId,
@@ -450,9 +461,11 @@ export async function settleExpense(_prev: unknown, formData: FormData) {
         requestId: null,
         actorId: user.id,
       });
+      return { ok: true as const };
     },
     { timeout: 20_000 },
   );
+  if (!result.ok) return { error: 'Nothing to settle on this expense.' };
 
   revalidatePath('/dashboard');
   revalidatePath('/people');

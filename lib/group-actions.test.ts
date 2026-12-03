@@ -148,7 +148,13 @@ function makeTx(options: {
       update: vi.fn().mockResolvedValue({}),
     },
     expenseSplit: {
-      findUnique: vi.fn().mockResolvedValue({ amount: dec(10), settledAmount: dec(0) }),
+      findUnique: vi
+        .fn()
+        .mockResolvedValue({
+          amount: dec(10),
+          settledAmount: dec(0),
+          expense: { paidById: PAYER },
+        }),
       findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({}),
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -1007,6 +1013,34 @@ describe('settleExpense (member retention)', () => {
     expect(fake.db.$transaction).not.toHaveBeenCalled();
     expect(tx.settlement.create).not.toHaveBeenCalled();
   });
+
+  it.each([VIEWER.id, 'user-3'])(
+    'refuses to settle when a concurrent edit moved the payer to %s',
+    async (freshPayerId) => {
+      // Outer read: PAYER is the creditor and VIEWER owes split-1. After the
+      // lock the expense pays VIEWER (so the tapped split is now a self-share)
+      // or a third party (so the pair the payment would target is stale).
+      fake.db.expense.findFirst.mockResolvedValue({
+        groupId: GROUP,
+        paidById: PAYER,
+        currency: 'HKD',
+        splits: [{ id: 'split-1', userId: VIEWER.id, amount: dec(10), settledAmount: dec(0) }],
+      });
+      const tx = useTransaction(makeTx({ role: 'member' }));
+      tx.expenseSplit.findUnique.mockResolvedValue({
+        amount: dec(10),
+        settledAmount: dec(0),
+        expense: { paidById: freshPayerId },
+      });
+
+      await expect(settleExpense(undefined, fd({ expenseId: 'expense-1' }))).resolves.toEqual({
+        error: 'Nothing to settle on this expense.',
+      });
+      expect(tx.settlement.create).not.toHaveBeenCalled();
+      expect(tx.ledgerEvent.create).not.toHaveBeenCalled();
+      expect(rebuildPairAllocations).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('unsettleExpense (member retention)', () => {
