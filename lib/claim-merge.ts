@@ -8,6 +8,7 @@ export type ClaimMergeSplitLike = {
   userId: string;
   amount: ClaimMergeMoney;
   settledAmount?: ClaimMergeMoney | null;
+  settledAt?: Date | null;
   allocations?: readonly { amount: ClaimMergeMoney }[] | null;
 };
 
@@ -108,6 +109,63 @@ export function findClaimMergeConflicts(input: {
   }
 
   return conflicts;
+}
+
+/** One expense whose surviving payer self-share must have its projection reset. */
+export type ClaimSelfShareNormalization = { expenseId: string };
+
+/**
+ * Whether a split that is about to become a payer self-share carries cleared
+ * money. Only the settled projection and its allocations count: a clean
+ * non-zero amount is a valid natural share and must survive the merge untouched.
+ */
+function selfShareNeedsNormalization(split: ClaimMergeSplitLike): boolean {
+  return (
+    toCents(String(split.settledAmount ?? 0)) !== 0 ||
+    split.settledAt != null ||
+    allocationCents(split) !== 0
+  );
+}
+
+/** The split a merge would turn into the payer's own share, if one overlaps. */
+function overlapSelfSplit(
+  expense: ClaimMergeExpenseLike,
+  ghostId: string,
+  targetUserId: string,
+): ClaimMergeSplitLike | undefined {
+  if (expense.paidById === ghostId) {
+    return expense.splits.find((split) => split.userId === targetUserId);
+  }
+  if (expense.paidById === targetUserId) {
+    return expense.splits.find((split) => split.userId === ghostId);
+  }
+  return undefined;
+}
+
+/**
+ * Expenses whose merge-created payer self-share still holds settled money.
+ *
+ * The amount is deliberately not consulted: a clean non-zero self-share is
+ * valid natural data, so only its projection needs normalizing. Each expense is
+ * reported once, in input order, because the reset is per expense.
+ */
+export function findClaimSelfShareNormalizations(input: {
+  ghostId: string;
+  targetUserId: string;
+  expenses: readonly ClaimMergeExpenseLike[];
+}): ClaimSelfShareNormalization[] {
+  const seen = new Set<string>();
+  const normalizations: ClaimSelfShareNormalization[] = [];
+
+  for (const expense of input.expenses) {
+    if (seen.has(expense.id)) continue;
+    const selfSplit = overlapSelfSplit(expense, input.ghostId, input.targetUserId);
+    if (!selfSplit || !selfShareNeedsNormalization(selfSplit)) continue;
+    seen.add(expense.id);
+    normalizations.push({ expenseId: expense.id });
+  }
+
+  return normalizations;
 }
 
 /** User-facing refusal for the first conflicting expense, in claim-page copy. */

@@ -1,5 +1,10 @@
 import db from '@/lib/db';
-import { findClaimMergeConflicts, type ClaimMergeConflict } from '@/lib/claim-merge';
+import {
+  findClaimMergeConflicts,
+  findClaimSelfShareNormalizations,
+  type ClaimMergeConflict,
+  type ClaimSelfShareNormalization,
+} from '@/lib/claim-merge';
 import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { mergeGroupRoles, toGroupRole } from '@/lib/group-roles';
@@ -163,8 +168,7 @@ function claimOverlapWhere(ghostId: string, targetUserId: string): Prisma.Expens
 }
 
 /**
- * Lock the candidate expenses in id order, then run the authoritative conflict
- * read against the locked rows.
+ * Lock the candidate expenses in id order, then re-read their authoritative shape.
  *
  * Sorting before `FOR UPDATE` keeps two overlapping claims/merges from
  * interleaving lock order. A new expense created between the candidate read and
@@ -172,11 +176,11 @@ function claimOverlapWhere(ghostId: string, targetUserId: string): Prisma.Expens
  * after the lock set was chosen, so this is not full serialization — see the
  * residual documented in AGENTS.md.
  */
-export async function lockAndFindClaimMergeConflicts(
+async function lockClaimOverlapExpenses(
   tx: Prisma.TransactionClient,
   ghostId: string,
   targetUserId: string,
-): Promise<ClaimMergeConflict[]> {
+) {
   const where = claimOverlapWhere(ghostId, targetUserId);
 
   const candidates = await tx.expense.findMany({
@@ -188,7 +192,7 @@ export async function lockAndFindClaimMergeConflicts(
     await lockExpenseForWrite(tx, id);
   }
 
-  const expenses = await tx.expense.findMany({
+  return tx.expense.findMany({
     where,
     select: {
       id: true,
@@ -203,13 +207,37 @@ export async function lockAndFindClaimMergeConflicts(
           userId: true,
           amount: true,
           settledAmount: true,
+          settledAt: true,
           allocations: { select: { amount: true } },
         },
       },
     },
   });
+}
 
+/** Locked conflicts for the legacy claim guard, until Task 6 removes it. */
+export async function lockAndFindClaimMergeConflicts(
+  tx: Prisma.TransactionClient,
+  ghostId: string,
+  targetUserId: string,
+): Promise<ClaimMergeConflict[]> {
+  const expenses = await lockClaimOverlapExpenses(tx, ghostId, targetUserId);
   return findClaimMergeConflicts({ ghostId, targetUserId, expenses });
+}
+
+/**
+ * Plan the projection resets a merge needs, against the locked expense rows.
+ *
+ * The plan names only expenses whose merged self-share carries settled money;
+ * a clean non-zero self-share produces no entry and keeps its amount.
+ */
+export async function lockAndPlanClaimSelfShareNormalizations(
+  tx: Prisma.TransactionClient,
+  ghostId: string,
+  targetUserId: string,
+): Promise<ClaimSelfShareNormalization[]> {
+  const expenses = await lockClaimOverlapExpenses(tx, ghostId, targetUserId);
+  return findClaimSelfShareNormalizations({ ghostId, targetUserId, expenses });
 }
 
 export async function mergeGhostIntoUser(

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   claimMergeConflictMessage,
   findClaimMergeConflicts,
+  findClaimSelfShareNormalizations,
   type ClaimMergeExpenseLike,
   type ClaimMergeSplitLike,
 } from './claim-merge';
@@ -16,6 +17,7 @@ function split(over: Partial<ClaimMergeSplitLike> & { userId: string }): ClaimMe
     id: `split-${over.userId}`,
     amount: '0.00',
     settledAmount: '0.00',
+    settledAt: null,
     allocations: [],
     ...over,
   };
@@ -167,6 +169,174 @@ describe('findClaimMergeConflicts', () => {
       ['expense-1', 'ghost'],
       ['expense-2', 'target'],
     ]);
+  });
+});
+
+describe('findClaimSelfShareNormalizations', () => {
+  function normalizationsFor(expenses: ClaimMergeExpenseLike[]) {
+    return findClaimSelfShareNormalizations({ ghostId: GHOST, targetUserId: TARGET, expenses });
+  }
+
+  it('leaves a clean non-zero self-share alone when the ghost pays', () => {
+    expect(
+      normalizationsFor([
+        expense({
+          splits: [
+            split({ userId: GHOST }),
+            split({ userId: TARGET, amount: '50.00', settledAmount: '0.00', settledAt: null }),
+          ],
+        }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it('leaves a clean non-zero self-share alone when the target pays', () => {
+    expect(
+      normalizationsFor([
+        expense({
+          paidById: TARGET,
+          splits: [
+            split({ userId: TARGET }),
+            split({ userId: GHOST, amount: '50.00', settledAmount: '0.00', settledAt: null }),
+          ],
+        }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it.each(['92.01', '149.86', '165.00', '166.34'])(
+    'treats the production self-share amount %s as clean',
+    (amount) => {
+      expect(
+        normalizationsFor([
+          expense({
+            splits: [split({ userId: GHOST }), split({ userId: TARGET, amount })],
+          }),
+          expense({
+            id: 'expense-2',
+            paidById: TARGET,
+            splits: [split({ userId: TARGET }), split({ userId: GHOST, amount })],
+          }),
+        ]),
+      ).toEqual([]);
+    },
+  );
+
+  it('flags a non-zero settled projection on a positive share', () => {
+    expect(
+      normalizationsFor([
+        expense({
+          splits: [
+            split({ userId: GHOST }),
+            split({ userId: TARGET, amount: '100.00', settledAmount: '25.00' }),
+          ],
+        }),
+      ]),
+    ).toEqual([{ expenseId: 'expense-1' }]);
+  });
+
+  it('flags a non-zero settled projection even when the amount is zero', () => {
+    expect(
+      normalizationsFor([
+        expense({
+          paidById: TARGET,
+          splits: [
+            split({ userId: TARGET }),
+            split({ userId: GHOST, amount: '0.00', settledAmount: '0.01' }),
+          ],
+        }),
+      ]),
+    ).toEqual([{ expenseId: 'expense-1' }]);
+  });
+
+  it('flags a settled timestamp even with a clear projection and no allocations', () => {
+    expect(
+      normalizationsFor([
+        expense({
+          splits: [
+            split({ userId: GHOST }),
+            split({
+              userId: TARGET,
+              amount: '50.00',
+              settledAmount: '0.00',
+              settledAt: new Date(2026, 0, 2),
+              allocations: [],
+            }),
+          ],
+        }),
+      ]),
+    ).toEqual([{ expenseId: 'expense-1' }]);
+  });
+
+  it('flags an allocation even when both projection fields are clear', () => {
+    expect(
+      normalizationsFor([
+        expense({
+          paidById: TARGET,
+          splits: [
+            split({ userId: TARGET }),
+            split({
+              userId: GHOST,
+              amount: '50.00',
+              settledAmount: '0.00',
+              settledAt: null,
+              allocations: [{ amount: '10.00' }],
+            }),
+          ],
+        }),
+      ]),
+    ).toEqual([{ expenseId: 'expense-1' }]);
+  });
+
+  it('reports one entry per expense, not one per split', () => {
+    expect(
+      normalizationsFor([
+        expense({
+          splits: [
+            split({ userId: GHOST, amount: '10.00', settledAmount: '10.00' }),
+            split({ userId: TARGET, amount: '90.00', settledAmount: '90.00' }),
+            split({
+              id: 'split-target-duplicate',
+              userId: TARGET,
+              amount: '5.00',
+              allocations: [{ amount: '5.00' }],
+            }),
+          ],
+        }),
+        expense({
+          id: 'expense-2',
+          paidById: TARGET,
+          splits: [
+            split({ userId: TARGET }),
+            split({ userId: GHOST, amount: '20.00', settledAmount: '20.00' }),
+          ],
+        }),
+      ]),
+    ).toEqual([{ expenseId: 'expense-1' }, { expenseId: 'expense-2' }]);
+  });
+
+  it('ignores non-overlapping expenses and ordinary third-party payer expenses', () => {
+    expect(
+      normalizationsFor([
+        // Ghost pays, but only the ghost has a split.
+        expense({ splits: [split({ userId: GHOST, amount: '100.00' })] }),
+        // Target pays, but only the target has a split.
+        expense({
+          id: 'expense-2',
+          paidById: TARGET,
+          splits: [split({ userId: TARGET, amount: '100.00', settledAmount: '100.00' })],
+        }),
+        // Someone else pays; both are ordinary participants carrying money.
+        expense({
+          id: 'expense-3',
+          paidById: OTHER,
+          splits: [
+            split({ userId: GHOST, amount: '50.00', settledAmount: '50.00' }),
+            split({ userId: TARGET, amount: '50.00', allocations: [{ amount: '50.00' }] }),
+          ],
+        }),
+      ]),
+    ).toEqual([]);
   });
 });
 
