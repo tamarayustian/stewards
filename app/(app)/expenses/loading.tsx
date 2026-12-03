@@ -28,11 +28,7 @@ export default function ActivityLoading() {
       <div>
         <div className="flex gap-5 border-b border-line pb-2">
           {[40, 56, 72, 40].map((w, i) => (
-            <div
-              key={i}
-              className="h-3 animate-pulse rounded-[2px] bg-soft"
-              style={{ width: w }}
-            />
+            <div key={i} className="h-3 animate-pulse rounded-[2px] bg-soft" style={{ width: w }} />
           ))}
         </div>
         {[1, 2, 3, 4, 5].map((i) => (
