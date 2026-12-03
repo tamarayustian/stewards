@@ -512,6 +512,16 @@ export async function unsettleExpense(_prev: unknown, formData: FormData) {
 
   const result = await db.$transaction(
     async (tx) => {
+      // Same rows and order as the rebuild lock, so a concurrent payer edit or
+      // rebuild cannot interleave with the read below. The rebuild re-enters
+      // these rows in the same order.
+      await tx.$queryRaw`
+        SELECT id FROM "ExpenseSplit"
+        WHERE "userId" IN (${splitUserId}, ${expense.paidById})
+        ORDER BY id
+        FOR UPDATE
+      `;
+
       const before = await tx.expenseSplit.findUnique({
         where: { id: split.id },
         select: { amount: true, settledAmount: true, expense: { select: { paidById: true } } },
