@@ -168,21 +168,38 @@ function claimOverlapWhere(ghostId: string, targetUserId: string): Prisma.Expens
 }
 
 /**
+ * The active expenses a merge can turn into, or merge into, a target self-share.
+ *
+ * Ghost-paid expenses qualify without a target split: the ghost's own row is
+ * repointed to the target, so it becomes the payer's self-share on its own.
+ * Target-paid expenses only qualify through a ghost split, which merges into the
+ * target's existing own row. The group/soft-delete guard matches the legacy
+ * overlap discovery because rows outside the active ledger are never rebuilt.
+ */
+function claimNormalizationWhere(ghostId: string, targetUserId: string): Prisma.ExpenseWhereInput {
+  return {
+    deletedAt: null,
+    OR: [{ paidById: ghostId }, { paidById: targetUserId, splits: { some: { userId: ghostId } } }],
+    AND: [{ OR: [{ groupId: null }, { group: { deletedAt: null } }] }],
+  };
+}
+
+/**
  * Lock the candidate expenses in id order, then re-read their authoritative shape.
  *
  * Sorting before `FOR UPDATE` keeps two overlapping claims/merges from
- * interleaving lock order. A new expense created between the candidate read and
- * the locked read is still detected here (and aborts the merge), but it arrives
- * after the lock set was chosen, so this is not full serialization — see the
- * residual documented in AGENTS.md.
+ * interleaving lock order. A new expense that matches `where` and arrives
+ * between the candidate read and the locked re-read is picked up by that
+ * re-read, but it was never locked, so this is not full serialization — see the
+ * residual documented in AGENTS.md. Callers decide what a late row means: the
+ * legacy guard aborts, the planner classifies it without a lock.
  */
-async function lockClaimOverlapExpenses(
+async function lockClaimExpenses(
   tx: Prisma.TransactionClient,
+  where: Prisma.ExpenseWhereInput,
   ghostId: string,
   targetUserId: string,
 ) {
-  const where = claimOverlapWhere(ghostId, targetUserId);
-
   const candidates = await tx.expense.findMany({
     where,
     select: { id: true },
@@ -215,13 +232,21 @@ async function lockClaimOverlapExpenses(
   });
 }
 
-/** Locked conflicts for the legacy claim guard, until Task 6 removes it. */
+/**
+ * Locked conflicts for the legacy claim guard, until Task 6 removes it. Any
+ * late-arriving conflict discovered by the locked re-read aborts the claim.
+ */
 export async function lockAndFindClaimMergeConflicts(
   tx: Prisma.TransactionClient,
   ghostId: string,
   targetUserId: string,
 ): Promise<ClaimMergeConflict[]> {
-  const expenses = await lockClaimOverlapExpenses(tx, ghostId, targetUserId);
+  const expenses = await lockClaimExpenses(
+    tx,
+    claimOverlapWhere(ghostId, targetUserId),
+    ghostId,
+    targetUserId,
+  );
   return findClaimMergeConflicts({ ghostId, targetUserId, expenses });
 }
 
@@ -236,7 +261,12 @@ export async function lockAndPlanClaimSelfShareNormalizations(
   ghostId: string,
   targetUserId: string,
 ): Promise<ClaimSelfShareNormalization[]> {
-  const expenses = await lockClaimOverlapExpenses(tx, ghostId, targetUserId);
+  const expenses = await lockClaimExpenses(
+    tx,
+    claimNormalizationWhere(ghostId, targetUserId),
+    ghostId,
+    targetUserId,
+  );
   return findClaimSelfShareNormalizations({ ghostId, targetUserId, expenses });
 }
 

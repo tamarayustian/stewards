@@ -6,6 +6,7 @@ import {
   decideSettlementRepoints,
   decideSplitTransfers,
   filterUnclaimed,
+  lockAndPlanClaimSelfShareNormalizations,
   matchesIdentity,
   mergeGhostIntoUser,
   mergeSplitTotals,
@@ -193,6 +194,84 @@ describe('settlementRepointPairs', () => {
 
   it('returns nothing when no payment was repointed', () => {
     expect(settlementRepointPairs([{ kind: 'keep', id: 's1' }])).toEqual([]);
+  });
+});
+
+describe('lockAndPlanClaimSelfShareNormalizations', () => {
+  const GHOST_ID = 'ghost-1';
+  const TARGET_ID = 'user-1';
+
+  function lockedExpense(
+    id: string,
+    over: { paidById?: string; settledAmount?: string; settledAt?: Date | null } = {},
+  ) {
+    return {
+      id,
+      note: null,
+      amount: '100.00',
+      currency: 'HKD',
+      paidById: over.paidById ?? GHOST_ID,
+      splits: [
+        {
+          id: `split-${id}-ghost`,
+          userId: GHOST_ID,
+          amount: '0.00',
+          settledAmount: '0.00',
+          settledAt: null,
+          allocations: [],
+        },
+        {
+          id: `split-${id}-target`,
+          userId: TARGET_ID,
+          amount: '100.00',
+          settledAmount: over.settledAmount ?? '0.00',
+          settledAt: over.settledAt ?? null,
+          allocations: [],
+        },
+      ],
+    };
+  }
+
+  function plannerTx(candidates: { id: string }[], lockedRows: unknown[]) {
+    const findMany = vi.fn().mockResolvedValueOnce(candidates).mockResolvedValueOnce(lockedRows);
+    const queryRaw = vi.fn(async (_strings: TemplateStringsArray, expenseId: string) => [
+      { id: expenseId, deletedAt: null },
+    ]);
+    const tx = {
+      expense: { findMany },
+      $queryRaw: queryRaw,
+    } as unknown as Prisma.TransactionClient;
+    return { tx, findMany, queryRaw };
+  }
+
+  it('discovers ghost-paid expenses even without a target split', async () => {
+    const { tx, findMany } = plannerTx([], []);
+
+    await lockAndPlanClaimSelfShareNormalizations(tx, GHOST_ID, TARGET_ID);
+
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      deletedAt: null,
+      OR: [{ paidById: GHOST_ID }, { paidById: TARGET_ID, splits: { some: { userId: GHOST_ID } } }],
+      AND: [{ OR: [{ groupId: null }, { group: { deletedAt: null } }] }],
+    });
+  });
+
+  it('locks candidate ids in order, then classifies the locked re-read', async () => {
+    const { tx, findMany, queryRaw } = plannerTx(
+      [{ id: 'expense-b' }, { id: 'expense-a' }],
+      // The locked re-read disagrees with the candidates: expense-b is clean and
+      // expense-c, never a candidate, carries a timestamp-only projection.
+      [lockedExpense('expense-b'), lockedExpense('expense-c', { settledAt: new Date(2026, 0, 2) })],
+    );
+
+    const plan = await lockAndPlanClaimSelfShareNormalizations(tx, GHOST_ID, TARGET_ID);
+
+    expect(plan).toEqual([{ expenseId: 'expense-c' }]);
+    expect(queryRaw.mock.calls.map((call) => call[1])).toEqual(['expense-a', 'expense-b']);
+    expect(queryRaw.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      findMany.mock.invocationCallOrder[1],
+    );
+    expect(findMany.mock.calls[1][0].select.splits.select.settledAt).toBe(true);
   });
 });
 
