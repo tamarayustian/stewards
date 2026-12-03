@@ -211,6 +211,36 @@ export function splitViolations(split: {
 }
 
 /**
+ * The payer's own split is a natural share, not a debt. A pair rebuild can
+ * never match it (the debtor and creditor are the same user), so nothing
+ * maintains its projection. Valid self-shares therefore keep a clean
+ * projection: no cleared amount, no settled date, and no allocations.
+ *
+ * The natural `amount` is deliberately not a parameter: any amount is valid,
+ * and reconciliation must never zero or repair it.
+ */
+export function selfShareViolations(split: {
+  id: string;
+  settledCents: number;
+  settledAt: Date | null;
+  allocationCount: number;
+}): string[] {
+  const out: string[] = [];
+
+  if (split.settledCents !== 0) {
+    out.push(`split ${split.id}: self-share settledAmount ${split.settledCents} must be 0`);
+  }
+  if (split.settledAt !== null) {
+    out.push(`split ${split.id}: self-share settledAt must be null`);
+  }
+  if (split.allocationCount > 0) {
+    out.push(`split ${split.id}: self-share holds ${split.allocationCount} allocation(s)`);
+  }
+
+  return out;
+}
+
+/**
  * A payment never allocates more than it is worth, and a soft-deleted payment
  * holds no allocations (the rebuild releases them).
  */

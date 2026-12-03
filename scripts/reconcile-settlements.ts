@@ -16,6 +16,11 @@
  * It also refuses to run at all while the backfill has pending candidates: a
  * rebuild would clear the legacy settled state that the backfill exists to
  * preserve, and the backfill could no longer find those splits afterwards.
+ *
+ * Self-shares (the payer's own split) are the one row a pair rebuild can never
+ * visit. They are checked read-only against their projection contract — no
+ * cleared amount, no settled date, no allocations — and never repaired: the
+ * natural share amount is valid data and is never written by this script.
  */
 
 import 'dotenv/config';
@@ -26,6 +31,7 @@ import {
   allocationViolations,
   backfillBlockerMessage,
   ledgerPairs,
+  selfShareViolations,
   settlementViolations,
   splitViolations,
 } from '../lib/ledger-maintenance';
@@ -140,6 +146,9 @@ async function main(): Promise<void> {
             group: { select: { deletedAt: true } },
           },
         },
+        // Allocation count only — a self-share's projection check never needs
+        // the payment rows behind it.
+        _count: { select: { allocations: true } },
       },
     }),
     db.settlement.findMany({ select: { fromUserId: true, toUserId: true } }),
@@ -179,6 +188,28 @@ async function main(): Promise<void> {
   );
 
   let failures = 0;
+  let selfSharesChecked = 0;
+
+  // Self-shares stay outside `ledgerPairs` (the self-pair drop) and outside
+  // `reconcilePair` (its split selection is opposite-user only), so their
+  // projection is checked here, read-only. A valid self-share may hold any
+  // natural amount; only the projection is constrained.
+  for (const row of splitRows) {
+    if (row.userId !== row.expense.paidById) continue;
+    selfSharesChecked += 1;
+
+    const violations = selfShareViolations({
+      id: row.id,
+      settledCents: toCents(row.settledAmount),
+      settledAt: row.settledAt,
+      allocationCount: row._count.allocations,
+    });
+    if (violations.length > 0) {
+      failures += 1;
+      console.error(`FAIL self-share ${row.id}`);
+      for (const violation of violations) console.error(`  ${violation}`);
+    }
+  }
 
   for (const [userAId, userBId] of pairs) {
     const key = settlementPairKey(userAId, userBId);
@@ -196,7 +227,9 @@ async function main(): Promise<void> {
     }
   }
 
-  console.log(`Reconciled ${pairs.length} pair(s); ${failures} failing.`);
+  console.log(
+    `Reconciled ${pairs.length} pair(s); checked ${selfSharesChecked} self-share(s); ${failures} failing.`,
+  );
 
   if (failures > 0) process.exitCode = 1;
 }

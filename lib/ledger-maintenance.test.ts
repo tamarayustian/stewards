@@ -7,6 +7,7 @@ import {
   backfillRequestId,
   ledgerPairs,
   planBackfill,
+  selfShareViolations,
   settlementViolations,
   splitViolations,
 } from './ledger-maintenance';
@@ -216,6 +217,65 @@ describe('splitViolations', () => {
     expect(splitViolations({ id: 's', amountCents: 0, settledCents: 0, settledAt: null })).toEqual(
       [],
     );
+  });
+});
+
+describe('selfShareViolations', () => {
+  function selfShare(
+    amountCents: number,
+    overrides: Partial<{
+      settledCents: number;
+      settledAt: Date | null;
+      allocationCount: number;
+    }> = {},
+  ) {
+    return {
+      id: `self-${amountCents}`,
+      amountCents,
+      settledCents: 0,
+      settledAt: null,
+      allocationCount: 0,
+      ...overrides,
+    };
+  }
+
+  it.each([
+    ['92.01', 9201],
+    ['149.86', 14986],
+    ['165.00', 16500],
+    ['166.34', 16634],
+  ])('accepts the clean production self-share of %s', (_label, amountCents) => {
+    expect(selfShareViolations(selfShare(amountCents))).toEqual([]);
+  });
+
+  it('rejects a non-zero projection on a self-share', () => {
+    expect(selfShareViolations(selfShare(16500, { settledCents: 1 }))).toEqual([
+      'split self-16500: self-share settledAmount 1 must be 0',
+    ]);
+  });
+
+  it('rejects a settled date on a self-share', () => {
+    expect(selfShareViolations(selfShare(14986, { settledAt: day(1) }))).toEqual([
+      'split self-14986: self-share settledAt must be null',
+    ]);
+  });
+
+  it('rejects allocations pointing at a self-share', () => {
+    expect(selfShareViolations(selfShare(16634, { allocationCount: 2 }))).toEqual([
+      'split self-16634: self-share holds 2 allocation(s)',
+    ]);
+  });
+
+  it('rejects a self-share whose projection is dirty in every way at once', () => {
+    expect(
+      selfShareViolations(
+        selfShare(9201, { settledCents: 9201, settledAt: day(1), allocationCount: 1 }),
+      ),
+    ).toEqual([
+      'split self-9201: self-share settledAmount 9201 must be 0',
+      'split self-9201: self-share settledAt must be null',
+      'split self-9201: self-share holds 1 allocation(s)',
+    ]);
   });
 });
 
