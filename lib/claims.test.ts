@@ -204,10 +204,17 @@ describe('settlementRepointPairs', () => {
 function membershipTx(
   ghostMemberships: { id: string; groupId: string; role: string }[],
   targetMemberships: { id: string; groupId: string; role: string }[],
+  identities: {
+    ghost?: { email: string | null; phone: string | null };
+    target?: { email: string | null; phone: string | null };
+  } = {},
 ) {
   const updateMembership = vi.fn().mockResolvedValue({});
   const deleteMembership = vi.fn().mockResolvedValue({});
+  const deleteUser = vi.fn().mockResolvedValue({});
+  const updateUser = vi.fn().mockResolvedValue({});
   let memberRead = 0;
+  let identityRead = 0;
   const tx = {
     expense: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
     expenseSplit: { findMany: vi.fn().mockResolvedValue([]) },
@@ -223,10 +230,18 @@ function membershipTx(
     contact: { findMany: vi.fn().mockResolvedValue([]) },
     settlement: { findMany: vi.fn().mockResolvedValue([]) },
     settlementAllocation: { deleteMany: vi.fn() },
-    user: { delete: vi.fn() },
+    user: {
+      findUnique: vi.fn(async () =>
+        identityRead++ === 0
+          ? (identities.ghost ?? { email: null, phone: null })
+          : (identities.target ?? { email: null, phone: null }),
+      ),
+      delete: deleteUser,
+      update: updateUser,
+    },
   } as unknown as Prisma.TransactionClient;
 
-  return { tx, updateMembership, deleteMembership };
+  return { tx, updateMembership, deleteMembership, deleteUser, updateUser };
 }
 
 describe('mergeGhostIntoUser membership roles', () => {
@@ -273,5 +288,74 @@ describe('mergeGhostIntoUser membership roles', () => {
 
     expect(updateMembership).not.toHaveBeenCalled();
     expect(deleteMembership).toHaveBeenCalledWith({ where: { id: 'gm' } });
+  });
+});
+
+describe('mergeGhostIntoUser identity transfer', () => {
+  it('copies the ghost email when the target email is null', async () => {
+    const { tx, deleteUser, updateUser } = membershipTx([], [], {
+      ghost: { email: 'ghost@example.com', phone: null },
+      target: { email: null, phone: null },
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target');
+
+    expect(updateUser).toHaveBeenCalledWith({
+      where: { id: 'target' },
+      data: { email: 'ghost@example.com' },
+    });
+    expect(deleteUser.mock.invocationCallOrder[0]).toBeLessThan(
+      updateUser.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not overwrite a non-null target email', async () => {
+    const { tx, updateUser } = membershipTx([], [], {
+      ghost: { email: 'ghost@example.com', phone: null },
+      target: { email: 'target@example.com', phone: null },
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target');
+
+    expect(updateUser).not.toHaveBeenCalled();
+  });
+
+  it('copies the ghost phone when the target phone is null', async () => {
+    const { tx, updateUser } = membershipTx([], [], {
+      ghost: { email: null, phone: '+85291112222' },
+      target: { email: null, phone: null },
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target');
+
+    expect(updateUser).toHaveBeenCalledWith({
+      where: { id: 'target' },
+      data: { phone: '+85291112222' },
+    });
+  });
+
+  it('does not overwrite a non-null target phone', async () => {
+    const { tx, updateUser } = membershipTx([], [], {
+      ghost: { email: null, phone: '+85291112222' },
+      target: { email: null, phone: '+85293334444' },
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target');
+
+    expect(updateUser).not.toHaveBeenCalled();
+  });
+
+  it('fills both empty target fields in one update', async () => {
+    const { tx, updateUser } = membershipTx([], [], {
+      ghost: { email: 'ghost@example.com', phone: '+85291112222' },
+      target: { email: null, phone: null },
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target');
+
+    expect(updateUser).toHaveBeenCalledWith({
+      where: { id: 'target' },
+      data: { email: 'ghost@example.com', phone: '+85291112222' },
+    });
   });
 });

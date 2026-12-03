@@ -404,7 +404,30 @@ export async function mergeGhostIntoUser(
     }
   }
 
+  // The ghost's identity is the same human's identity. Read it before the row
+  // goes, then fill only the target fields that are still empty; a profile the
+  // target already completed wins.
+  const ghostIdentity = await tx.user.findUnique({
+    where: { id: ghostId },
+    select: { email: true, phone: true },
+  });
+
   await tx.user.delete({ where: { id: ghostId } });
+
+  const targetIdentity = await tx.user.findUnique({
+    where: { id: targetUserId },
+    select: { email: true, phone: true },
+  });
+  const identityUpdate: { email?: string; phone?: string } = {};
+  if (targetIdentity?.email === null && ghostIdentity?.email) {
+    identityUpdate.email = ghostIdentity.email;
+  }
+  if (targetIdentity?.phone === null && ghostIdentity?.phone) {
+    identityUpdate.phone = ghostIdentity.phone;
+  }
+  if (identityUpdate.email !== undefined || identityUpdate.phone !== undefined) {
+    await tx.user.update({ where: { id: targetUserId }, data: identityUpdate });
+  }
 
   // Rebuild every pair whose shape this merge changed, in the same transaction:
   // the settled-amount projection and its allocations must never lag the merge.
