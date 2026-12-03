@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation';
 
 import { getCurrentUser } from '@/lib/auth';
 import { getPairBalances } from '@/lib/balances';
+import { claimMergeConflictMessage, findClaimMergeConflicts } from '@/lib/claim-merge';
 import {
   countPendingClaims,
   listPendingClaims,
@@ -1879,7 +1880,10 @@ export async function submitFeedback(_prev: unknown, formData: FormData) {
   return { success: true };
 }
 
-export async function claimGhost(_prevState: unknown, formData: FormData) {
+export async function claimGhost(
+  _prevState: unknown,
+  formData: FormData,
+): Promise<{ error?: string }> {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
   const claimId = formData.get('claimId');
@@ -1896,12 +1900,58 @@ export async function claimGhost(_prevState: unknown, formData: FormData) {
     select: { name: true },
   });
 
-  await db.$transaction(
-    async (tx) => {
-      const adders = await tx.contact.findMany({
-        where: { contactId: claim.ghostId },
-        select: { ownerId: true },
+  const result = await db.$transaction(
+    async (tx): Promise<{ error?: string }> => {
+      const [adders, overlappingExpenses] = await Promise.all([
+        tx.contact.findMany({
+          where: { contactId: claim.ghostId },
+          select: { ownerId: true },
+        }),
+        // The two shapes that would become a payer self-share: the ghost pays
+        // and the target already holds a share, or the target pays and the
+        // ghost's share is about to move. Soft-deleted expenses and expenses in
+        // a soft-deleted group are outside the ledger and never rebuilt, so they
+        // cannot strand a projection.
+        tx.expense.findMany({
+          where: {
+            deletedAt: null,
+            OR: [
+              { paidById: claim.ghostId, splits: { some: { userId: user.id } } },
+              { paidById: user.id, splits: { some: { userId: claim.ghostId } } },
+            ],
+            AND: [{ OR: [{ groupId: null }, { group: { deletedAt: null } }] }],
+          },
+          select: {
+            id: true,
+            note: true,
+            amount: true,
+            currency: true,
+            paidById: true,
+            splits: {
+              where: { userId: { in: [claim.ghostId, user.id] } },
+              select: {
+                id: true,
+                userId: true,
+                amount: true,
+                settledAmount: true,
+                allocations: { select: { amount: true } },
+              },
+            },
+          },
+        }),
+      ]);
+
+      const conflicts = findClaimMergeConflicts({
+        ghostId: claim.ghostId,
+        targetUserId: user.id,
+        expenses: overlappingExpenses,
       });
+      if (conflicts.length > 0) {
+        // Abort before marking the claim or touching any row: the caller must
+        // fix the expense first, then retry from a clean merge.
+        return { error: claimMergeConflictMessage(conflicts) };
+      }
+
       await tx.userClaim.update({
         where: { id: claim.id },
         data: { status: 'claimed', resolvedAt: new Date() },
@@ -1917,16 +1967,23 @@ export async function claimGhost(_prevState: unknown, formData: FormData) {
           })),
         });
       }
+
+      return {};
     },
     { timeout: 20_000 },
   );
+
+  if (result.error) return result;
 
   revalidatePath('/auth/claim');
   revalidatePath('/dashboard');
   return {};
 }
 
-export async function declineGhost(_prevState: unknown, formData: FormData) {
+export async function declineGhost(
+  _prevState: unknown,
+  formData: FormData,
+): Promise<{ error?: string }> {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
   const claimId = formData.get('claimId');

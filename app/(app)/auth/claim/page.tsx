@@ -1,22 +1,12 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 
-import { claimGhost, declineGhost } from '@/app/(app)/actions';
+import { ClaimRowActions } from '@/components/claim-row-actions';
 import { PageHead } from '@/components/page-head';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
 import { claimInitial, claimMeta } from '@/lib/claim-view';
 import { listPendingClaims } from '@/lib/claims';
-
-async function onSubmitClaim(formData: FormData) {
-  'use server';
-  await claimGhost({}, formData);
-}
-
-async function onSubmitDecline(formData: FormData) {
-  'use server';
-  await declineGhost({}, formData);
-}
 
 export default async function ClaimPage() {
   const user = await getCurrentUser();
@@ -59,24 +49,7 @@ export default async function ClaimPage() {
                     {claimMeta(claim)}
                   </p>
                 </div>
-                <div className="col-span-2 flex w-full gap-2 sm:col-span-1 sm:w-auto">
-                  <form action={onSubmitClaim} className="flex-1 sm:flex-none">
-                    <input type="hidden" name="claimId" value={claim.claimId} />
-                    <Button type="submit" className="h-11 w-full sm:h-[38px] sm:w-auto">
-                      That’s me
-                    </Button>
-                  </form>
-                  <form action={onSubmitDecline} className="flex-1 sm:flex-none">
-                    <input type="hidden" name="claimId" value={claim.claimId} />
-                    <Button
-                      type="submit"
-                      variant="outline"
-                      className="h-11 w-full sm:h-[38px] sm:w-auto"
-                    >
-                      Not me
-                    </Button>
-                  </form>
-                </div>
+                <ClaimRowActions claimId={claim.claimId} />
               </li>
             ))}
           </ul>
