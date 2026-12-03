@@ -64,12 +64,33 @@ describe('buildActivityWhere', () => {
     );
   });
 
+  it('treats a payer self-share as settled for the paid filter', () => {
+    const where = buildActivityWhere('me', 'paid');
+
+    expect(where.AND).toEqual(
+      expect.arrayContaining([
+        {
+          OR: [
+            {
+              paidById: { not: 'me' },
+              splits: { some: { userId: 'me', settledAt: { not: null } } },
+            },
+            {
+              paidById: 'me',
+              splits: {
+                none: { userId: { not: 'me' }, settledAt: null, amount: { gt: 0 } },
+              },
+            },
+          ],
+        },
+      ]),
+    );
+  });
+
   it('restricts a group id to membership', () => {
     const where = buildActivityWhere('me', 'all', { group: 'group-1' });
     expect(where.AND).toEqual(
-      expect.arrayContaining([
-        { group: { id: 'group-1', members: { some: { userId: 'me' } } } },
-      ]),
+      expect.arrayContaining([{ group: { id: 'group-1', members: { some: { userId: 'me' } } } }]),
     );
   });
 
@@ -105,10 +126,11 @@ describe('mergeExpenseSearchParams', () => {
   });
 
   it('removes a blank query and null controls', () => {
-    const merged = mergeExpenseSearchParams(
-      new URLSearchParams('q=old&group=direct&filter=owe'),
-      { q: '  ', group: null, filter: null },
-    );
+    const merged = mergeExpenseSearchParams(new URLSearchParams('q=old&group=direct&filter=owe'), {
+      q: '  ',
+      group: null,
+      filter: null,
+    });
 
     expect(merged.has('q')).toBe(false);
     expect(merged.has('group')).toBe(false);

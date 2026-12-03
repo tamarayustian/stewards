@@ -4,7 +4,7 @@ import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
 import { buildGroupSettlementPlan, type GroupSettlementPlanRow } from '@/lib/group-settlement-plan';
 import { isAccountBackedMember, toGroupRole, type GroupRole } from '@/lib/group-roles';
-import { hasOutstandingShare, outstandingDecimal } from '@/lib/outstanding';
+import { debtOutstandingDecimal, hasOutstandingDebt } from '@/lib/outstanding';
 import { buildActivityWhere, type ActivityFilter } from '@/lib/expense-search';
 
 export type BalanceSummary = {
@@ -33,7 +33,7 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
       select: {
         amount: true,
         settledAmount: true,
-        expense: { select: { currency: true, rate: true } },
+        expense: { select: { currency: true, rate: true, paidById: true } },
       },
     }),
     db.expenseSplit.findMany({
@@ -54,21 +54,36 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
   const viewerCurrency = (viewer?.currency ?? 'HKD') as string;
 
   // `settledAt: null` says "not fully settled"; the amount still owed is
-  // `amount - settledAmount`. Prisma cannot compare two columns, so zero-share
-  // rows (a payer's own zero split, or one the rebuild has just closed) are
-  // dropped here rather than counted as debt.
+  // `amount - settledAmount`. Prisma cannot compare two columns, so the
+  // debt-aware predicate drops zero rows and any payer self-share: a positive
+  // self-share is the payer's own bill, never money someone owes.
   const owingRows = oweSplits.filter((split) =>
-    hasOutstandingShare(split.amount, split.settledAmount),
+    hasOutstandingDebt({
+      splitUserId: userId,
+      payerId: split.expense.paidById,
+      amount: split.amount,
+      settledAmount: split.settledAmount,
+    }),
   );
   const owedRows = owedSplits.filter((split) =>
-    hasOutstandingShare(split.amount, split.settledAmount),
+    hasOutstandingDebt({
+      splitUserId: split.userId,
+      payerId: userId,
+      amount: split.amount,
+      settledAmount: split.settledAmount,
+    }),
   );
 
   const youOwe = owingRows.reduce(
     (sum, split) =>
       sum.plus(
         toViewerCurrency(
-          outstandingDecimal(split.amount, split.settledAmount),
+          debtOutstandingDecimal({
+            splitUserId: userId,
+            payerId: split.expense.paidById,
+            amount: split.amount,
+            settledAmount: split.settledAmount,
+          }),
           split.expense.currency,
           split.expense.rate,
           viewerCurrency,
@@ -80,7 +95,12 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
     (sum, split) =>
       sum.plus(
         toViewerCurrency(
-          outstandingDecimal(split.amount, split.settledAmount),
+          debtOutstandingDecimal({
+            splitUserId: split.userId,
+            payerId: userId,
+            amount: split.amount,
+            settledAmount: split.settledAmount,
+          }),
           split.expense.currency,
           split.expense.rate,
           viewerCurrency,
@@ -110,7 +130,7 @@ export type ActivityItem = {
   isPayer: boolean;
   unsettled: boolean;
   hasSettled: boolean;
-  /** What is still owed on the viewer's share. */
+  /** What is still owed on the viewer's share; zero for a payer self-share. */
   myShare: Prisma.Decimal;
   /** The viewer's original split amount, for settled history rows. */
   shareAmount: Prisma.Decimal;
@@ -138,12 +158,26 @@ type ActivityRow = Prisma.ExpenseGetPayload<{ include: typeof activityInclude }>
 
 function mapActivityItem(e: ActivityRow, userId: string): ActivityItem {
   const mySplit = e.splits.find((s) => s.userId === userId);
+  // A positive self-share is the payer's own bill: display history only, never
+  // a debt and never something to settle.
   const myShare = mySplit
-    ? outstandingDecimal(mySplit.amount, mySplit.settledAmount)
+    ? debtOutstandingDecimal({
+        splitUserId: userId,
+        payerId: e.paidById,
+        amount: mySplit.amount,
+        settledAmount: mySplit.settledAmount,
+      })
     : new Prisma.Decimal(0);
   const isPayer = e.paidById === userId;
   const unsettledBorrowers = e.splits.filter(
-    (s) => s.userId !== userId && hasOutstandingShare(s.amount, s.settledAmount),
+    (s) =>
+      s.userId !== e.paidById &&
+      hasOutstandingDebt({
+        splitUserId: s.userId,
+        payerId: e.paidById,
+        amount: s.amount,
+        settledAmount: s.settledAmount,
+      }),
   );
   const hasSettled = isPayer
     ? e.splits.some((s) => s.userId !== userId && s.settledAmount.gt(0))

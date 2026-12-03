@@ -66,7 +66,12 @@ function statusWhere(userId: string, filter: ActivityFilter): Prisma.ExpenseWher
       return {
         OR: [
           { paidById: { not: userId }, splits: { some: { userId, settledAt: { not: null } } } },
-          { paidById: userId, splits: { none: { settledAt: null, amount: { gt: 0 } } } },
+          {
+            paidById: userId,
+            splits: {
+              none: { userId: { not: userId }, settledAt: null, amount: { gt: 0 } },
+            },
+          },
         ],
       };
     default:

@@ -35,22 +35,23 @@ describe('buildGroupSettlementPlan', () => {
     const plan = buildGroupSettlementPlan(
       [
         expense('alex', 'HKD', [
-          ['s1', 'alex', '0'],
+          ['s1', 'alex', '70'],
           ['s2', 'bea', '100'],
         ]),
         expense('alex', 'HKD', [
-          ['s3', 'alex', '0'],
+          ['s3', 'alex', '50'],
           ['s4', 'bea', '30'],
           ['s5', 'cy', '20'],
         ]),
         expense('bea', 'USD', [
-          ['s6', 'bea', '0'],
+          ['s6', 'bea', '60'],
           ['s7', 'alex', '40'],
         ]),
       ],
       names,
     );
 
+    expect(plan.every((row) => row.debtorId !== row.creditorId)).toBe(true);
     expect(plan).toEqual([
       {
         debtorId: 'alex',
@@ -83,7 +84,7 @@ describe('buildGroupSettlementPlan', () => {
     const plan = buildGroupSettlementPlan(
       [
         expense('alex', 'HKD', [
-          ['s1', 'alex', '0'],
+          ['s1', 'alex', '40'],
           ['s2', 'bea', '100', '40'],
         ]),
       ],
@@ -98,7 +99,7 @@ describe('buildGroupSettlementPlan', () => {
     const plan = buildGroupSettlementPlan(
       [
         expense('alex', 'HKD', [
-          ['s1', 'alex', '0'],
+          ['s1', 'alex', '30'],
           ['s2', 'bea', '100', '100'],
           ['s3', 'cy', '0'],
         ]),
@@ -113,11 +114,11 @@ describe('buildGroupSettlementPlan', () => {
     const plan = buildGroupSettlementPlan(
       [
         expense('alex', 'HKD', [
-          ['s1', 'alex', '0'],
+          ['s1', 'alex', '10'],
           ['s2', 'bea', '10'],
         ]),
         expense('alex', 'JPY', [
-          ['s3', 'alex', '0'],
+          ['s3', 'alex', '20'],
           ['s4', 'bea', '200'],
         ]),
       ],
@@ -130,11 +131,34 @@ describe('buildGroupSettlementPlan', () => {
     ]);
   });
 
+  it('never emits a self-payment row for a positive payer self-share', () => {
+    const plan = buildGroupSettlementPlan(
+      [
+        expense('alex', 'HKD', [
+          ['s1', 'alex', '100'],
+          ['s2', 'bea', '40'],
+        ]),
+      ],
+      names,
+    );
+
+    expect(plan).toEqual([
+      {
+        debtorId: 'bea',
+        debtorName: 'Bea',
+        creditorId: 'alex',
+        creditorName: 'Alex',
+        currency: 'HKD',
+        amountCents: 40_00,
+      },
+    ]);
+  });
+
   it('falls back to a readable name for an unknown member', () => {
     const plan = buildGroupSettlementPlan(
       [
         expense('alex', 'HKD', [
-          ['s1', 'alex', '0'],
+          ['s1', 'alex', '20'],
           ['s2', 'ghost', '5'],
         ]),
       ],

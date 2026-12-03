@@ -148,13 +148,11 @@ function makeTx(options: {
       update: vi.fn().mockResolvedValue({}),
     },
     expenseSplit: {
-      findUnique: vi
-        .fn()
-        .mockResolvedValue({
-          amount: dec(10),
-          settledAmount: dec(0),
-          expense: { paidById: PAYER },
-        }),
+      findUnique: vi.fn().mockResolvedValue({
+        amount: dec(10),
+        settledAmount: dec(0),
+        expense: { paidById: PAYER },
+      }),
       findMany: vi.fn().mockResolvedValue([]),
       upsert: vi.fn().mockResolvedValue({}),
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
@@ -577,6 +575,34 @@ describe('deleteGroup', () => {
       where: { id: GROUP },
       data: { deletedAt: expect.any(Date) },
     });
+  });
+
+  it('deletes a group whose only positive open split belongs to its payer', async () => {
+    const tx = useTransaction(makeTx({ role: 'owner' }));
+    tx.expense.findMany.mockResolvedValue([
+      {
+        paidById: VIEWER.id,
+        splits: [{ userId: VIEWER.id, settledAt: null, amount: dec(92.01) }],
+      },
+    ]);
+
+    await expect(deleteGroup(undefined, form())).resolves.toBeUndefined();
+    expect(tx.group.update).toHaveBeenCalled();
+  });
+
+  it('still blocks deletion while a non-payer owes an open share', async () => {
+    const tx = useTransaction(makeTx({ role: 'owner' }));
+    tx.expense.findMany.mockResolvedValue([
+      {
+        paidById: VIEWER.id,
+        splits: [{ userId: PAYER, settledAt: null, amount: dec(10) }],
+      },
+    ]);
+
+    await expect(deleteGroup(undefined, form())).resolves.toEqual({
+      error: 'Settle all expenses before deleting this group.',
+    });
+    expect(tx.group.update).not.toHaveBeenCalled();
   });
 
   it.each(['member', 'admin', ''])('rejects role %j before reading expenses', async (role) => {

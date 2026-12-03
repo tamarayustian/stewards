@@ -239,3 +239,47 @@ describe('getPairDetail credits', () => {
     expect(await getPairDetail(VIEWER, ALEX)).toBeNull();
   });
 });
+
+describe('getPairDetail self shares', () => {
+  it('ignores a positive payer self-share beside ordinary pair rows', async () => {
+    // A production-shaped self-share: viewer pays, viewer's own share is 92.01.
+    // It is not a pair share and must never reach the pair ledger or its net.
+    seedSplit({ id: 'self', debtorId: VIEWER, payerId: VIEWER, amount: '92.01' });
+    seedSplit({ id: 'alex-owes', debtorId: ALEX, payerId: VIEWER, amount: '100.00' });
+    seedSplit({
+      id: 'viewer-owes',
+      debtorId: VIEWER,
+      payerId: ALEX,
+      amount: '30.00',
+      date: new Date('2026-10-20T00:00:00Z'),
+    });
+    seedSettlement({
+      fromUserId: VIEWER,
+      toUserId: ALEX,
+      amount: '25.00',
+      occurredAt: new Date('2026-11-05T00:00:00Z'),
+    });
+
+    const detail = await getPairDetail(VIEWER, ALEX);
+    expect(detail).not.toBeNull();
+
+    expect(detail!.net.toFixed(2)).toBe('70.00');
+    expect(detail!.ledger.currentBalance.toFixed(2)).toBe('70.00');
+    expect(detail!.ledger.openRows.map((row) => row.id)).toEqual([
+      `credit:${ALEX}:HKD:me`,
+      'alex-owes',
+      'viewer-owes',
+    ]);
+    expect(detail!.ledger.closedRows).toEqual([]);
+    expect(detail!.ledger.settledTogether.toFixed(2)).toBe('0.00');
+
+    const credits = creditRows(detail!);
+    expect(credits.map((row) => `${row.currency}:${row.amount.toFixed(2)}`)).toEqual(['HKD:25.00']);
+  });
+
+  it('creates no pair ledger from a self-share alone', async () => {
+    seedSplit({ id: 'self', debtorId: VIEWER, payerId: VIEWER, amount: '92.01' });
+
+    expect(await getPairDetail(VIEWER, ALEX)).toBeNull();
+  });
+});

@@ -1,6 +1,6 @@
 import type { Prisma } from '@/lib/generated/prisma/client';
 
-import { outstandingCents } from './outstanding';
+import { debtOutstandingCents } from './outstanding';
 import { groupSettleAllTargets, type SettleTarget } from './settlement-targets';
 
 /**
@@ -46,9 +46,13 @@ export function buildGroupSettlementPlan(
 
   for (const expense of expenses) {
     for (const split of expense.splits) {
-      // The payer's own share is never a debt.
-      if (split.userId === expense.paidById) continue;
-      const amountCents = outstandingCents(split.amount, split.settledAmount);
+      // A payer's own share carries no debt, whatever its amount.
+      const amountCents = debtOutstandingCents({
+        splitUserId: split.userId,
+        payerId: expense.paidById,
+        amount: split.amount,
+        settledAmount: split.settledAmount,
+      });
       if (amountCents <= 0) continue;
 
       const targets = targetsByDebtor.get(split.userId) ?? [];

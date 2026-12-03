@@ -1,6 +1,7 @@
 import { Prisma } from '@/lib/generated/prisma/client';
 
 import { toViewerCurrency } from './currency-convert';
+import { debtOutstandingDecimal } from './outstanding';
 
 export type GroupExpenseRow = {
   amount: Prisma.Decimal;
@@ -17,8 +18,13 @@ export type GroupBalances = {
   memberNets: Map<string, Prisma.Decimal>;
 };
 
-const outstanding = (split: { amount: Prisma.Decimal; settledAmount: Prisma.Decimal }) =>
-  split.amount.sub(split.settledAmount);
+const debtShare = (expense: GroupExpenseRow, split: GroupExpenseRow['splits'][number]) =>
+  debtOutstandingDecimal({
+    splitUserId: split.userId,
+    payerId: expense.paidById,
+    amount: split.amount,
+    settledAmount: split.settledAmount,
+  });
 
 /**
  * Folds a group's open expense rows into the viewer's position and each
@@ -54,8 +60,7 @@ export function summarizeGroupBalances(
 
     if (expense.paidById === viewerId) {
       for (const split of expense.splits) {
-        if (split.userId === viewerId) continue;
-        const open = outstanding(split);
+        const open = debtShare(expense, split);
         if (open.lte(0)) continue;
 
         const converted = toViewerCurrency(open, expense.currency, expense.rate, viewerCurrency);
@@ -66,7 +71,7 @@ export function summarizeGroupBalances(
       const mine = expense.splits.find((split) => split.userId === viewerId);
       if (!mine) continue;
 
-      const open = outstanding(mine);
+      const open = debtShare(expense, mine);
       if (open.lte(0)) continue;
 
       const converted = toViewerCurrency(open, expense.currency, expense.rate, viewerCurrency);

@@ -12,6 +12,7 @@ describe('summarizeGroupBalances', () => {
     rate: null,
     paidById: 'me',
     splits: [
+      { userId: 'me', amount: d('100'), settledAmount: d('0') },
       { userId: 'a', amount: d('50'), settledAmount: d('0') },
       { userId: 'b', amount: d('50'), settledAmount: d('50') },
     ],
@@ -28,6 +29,22 @@ describe('summarizeGroupBalances', () => {
     expect(result.viewerOwes.toFixed(2)).toBe('0.00');
     expect(result.memberNets.get('a')?.toFixed(2)).toBe('50.00');
     expect(result.memberNets.get('b')?.toFixed(2)).toBe('0.00');
+    expect(result.memberNets.get('me')?.toFixed(2)).toBe('0.00');
+  });
+
+  it('adds nothing for an expense held only by its payer', () => {
+    const solo: GroupExpenseRow = {
+      amount: d('92.01'),
+      currency: 'HKD',
+      rate: null,
+      paidById: 'me',
+      splits: [{ userId: 'me', amount: d('92.01'), settledAmount: d('0') }],
+    };
+    const result = summarizeGroupBalances([solo], 'me', 'HKD');
+
+    expect(result.total.toFixed(2)).toBe('92.01');
+    expect(result.owedToViewer.toFixed(2)).toBe('0.00');
+    expect(result.memberNets.get('me')?.toFixed(2)).toBe('0.00');
   });
 
   it('converts foreign amounts before summing', () => {
@@ -50,7 +67,10 @@ describe('summarizeGroupBalances', () => {
       currency: 'HKD',
       rate: null,
       paidById: 'a',
-      splits: [{ userId: 'me', amount: d('40'), settledAmount: d('0') }],
+      splits: [
+        { userId: 'a', amount: d('40'), settledAmount: d('0') },
+        { userId: 'me', amount: d('40'), settledAmount: d('0') },
+      ],
     };
     const result = summarizeGroupBalances([lunch], 'me', 'HKD');
 
