@@ -200,6 +200,7 @@ async function main(): Promise<void> {
 
     const violations = selfShareViolations({
       id: row.id,
+      amountCents: toCents(row.amount),
       settledCents: toCents(row.settledAmount),
       settledAt: row.settledAt,
       allocationCount: row._count.allocations,

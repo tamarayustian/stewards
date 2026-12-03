@@ -254,10 +254,14 @@ describe('selfShareViolations', () => {
     ]);
   });
 
-  it('rejects a settled date on a self-share', () => {
+  it('rejects a settled date on a non-zero self-share', () => {
     expect(selfShareViolations(selfShare(14986, { settledAt: day(1) }))).toEqual([
       'split self-14986: self-share settledAt must be null',
     ]);
+  });
+
+  it('tolerates a legacy settled date on a zero self-share', () => {
+    expect(selfShareViolations(selfShare(0, { settledAt: day(1) }))).toEqual([]);
   });
 
   it('rejects allocations pointing at a self-share', () => {

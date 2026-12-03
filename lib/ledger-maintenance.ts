@@ -216,11 +216,14 @@ export function splitViolations(split: {
  * maintains its projection. Valid self-shares therefore keep a clean
  * projection: no cleared amount, no settled date, and no allocations.
  *
- * The natural `amount` is deliberately not a parameter: any amount is valid,
- * and reconciliation must never zero or repair it.
+ * The natural `amount` is never validated, only used to decide whether a
+ * cleared date is meaningful. A zero self-share may carry a legacy `settledAt`
+ * left by an older rebuild, exactly as `splitViolations` tolerates it; nobody
+ * owes anything either way. Reconciliation must never zero or repair an amount.
  */
 export function selfShareViolations(split: {
   id: string;
+  amountCents: number;
   settledCents: number;
   settledAt: Date | null;
   allocationCount: number;
@@ -230,7 +233,7 @@ export function selfShareViolations(split: {
   if (split.settledCents !== 0) {
     out.push(`split ${split.id}: self-share settledAmount ${split.settledCents} must be 0`);
   }
-  if (split.settledAt !== null) {
+  if (split.amountCents !== 0 && split.settledAt !== null) {
     out.push(`split ${split.id}: self-share settledAt must be null`);
   }
   if (split.allocationCount > 0) {
