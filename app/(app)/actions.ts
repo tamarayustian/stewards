@@ -6,10 +6,11 @@ import { redirect } from 'next/navigation';
 
 import { getCurrentUser } from '@/lib/auth';
 import { getPairBalances } from '@/lib/balances';
-import { claimMergeConflictMessage, findClaimMergeConflicts } from '@/lib/claim-merge';
+import { claimMergeConflictMessage } from '@/lib/claim-merge';
 import {
   countPendingClaims,
   listPendingClaims,
+  lockAndFindClaimMergeConflicts,
   mergeGhostIntoUser,
   syncPendingClaims,
 } from '@/lib/claims';
@@ -1902,50 +1903,14 @@ export async function claimGhost(
 
   const result = await db.$transaction(
     async (tx): Promise<{ error?: string }> => {
-      const [adders, overlappingExpenses] = await Promise.all([
-        tx.contact.findMany({
-          where: { contactId: claim.ghostId },
-          select: { ownerId: true },
-        }),
-        // The two shapes that would become a payer self-share: the ghost pays
-        // and the target already holds a share, or the target pays and the
-        // ghost's share is about to move. Soft-deleted expenses and expenses in
-        // a soft-deleted group are outside the ledger and never rebuilt, so they
-        // cannot strand a projection.
-        tx.expense.findMany({
-          where: {
-            deletedAt: null,
-            OR: [
-              { paidById: claim.ghostId, splits: { some: { userId: user.id } } },
-              { paidById: user.id, splits: { some: { userId: claim.ghostId } } },
-            ],
-            AND: [{ OR: [{ groupId: null }, { group: { deletedAt: null } }] }],
-          },
-          select: {
-            id: true,
-            note: true,
-            amount: true,
-            currency: true,
-            paidById: true,
-            splits: {
-              where: { userId: { in: [claim.ghostId, user.id] } },
-              select: {
-                id: true,
-                userId: true,
-                amount: true,
-                settledAmount: true,
-                allocations: { select: { amount: true } },
-              },
-            },
-          },
-        }),
-      ]);
-
-      const conflicts = findClaimMergeConflicts({
-        ghostId: claim.ghostId,
-        targetUserId: user.id,
-        expenses: overlappingExpenses,
+      const adders = await tx.contact.findMany({
+        where: { contactId: claim.ghostId },
+        select: { ownerId: true },
       });
+
+      // Lock the candidate expenses first, then run the conflict check against
+      // the locked rows. A conflicting merge aborts before any write.
+      const conflicts = await lockAndFindClaimMergeConflicts(tx, claim.ghostId, user.id);
       if (conflicts.length > 0) {
         // Abort before marking the claim or touching any row: the caller must
         // fix the expense first, then retry from a clean merge.

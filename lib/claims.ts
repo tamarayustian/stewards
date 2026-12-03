@@ -1,4 +1,6 @@
 import db from '@/lib/db';
+import { findClaimMergeConflicts, type ClaimMergeConflict } from '@/lib/claim-merge';
+import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { mergeGroupRoles, toGroupRole } from '@/lib/group-roles';
 import { affectedPairsForExpenses, mergeAffectedPairs } from '@/lib/settlement-pairs';
@@ -139,6 +141,75 @@ export function settlementRepointPairs(decisions: SettlementMergeDecision[]): st
 
 function fromCents(cents: number): Prisma.Decimal {
   return new Prisma.Decimal(cents).div(100);
+}
+
+/**
+ * The active expenses a ghost merge could turn into a payer self-share.
+ *
+ * Both overlap shapes are candidates: the ghost pays and the target already
+ * holds a share, or the target pays and the ghost's share is about to move.
+ * Soft-deleted expenses and expenses in a soft-deleted group are outside the
+ * active ledger and are never rebuilt, so they cannot strand a projection.
+ */
+function claimOverlapWhere(ghostId: string, targetUserId: string): Prisma.ExpenseWhereInput {
+  return {
+    deletedAt: null,
+    OR: [
+      { paidById: ghostId, splits: { some: { userId: targetUserId } } },
+      { paidById: targetUserId, splits: { some: { userId: ghostId } } },
+    ],
+    AND: [{ OR: [{ groupId: null }, { group: { deletedAt: null } }] }],
+  };
+}
+
+/**
+ * Lock the candidate expenses in id order, then run the authoritative conflict
+ * read against the locked rows.
+ *
+ * Sorting before `FOR UPDATE` keeps two overlapping claims/merges from
+ * interleaving lock order. A new expense created between the candidate read and
+ * the locked read is still detected here (and aborts the merge), but it arrives
+ * after the lock set was chosen, so this is not full serialization — see the
+ * residual documented in AGENTS.md.
+ */
+export async function lockAndFindClaimMergeConflicts(
+  tx: Prisma.TransactionClient,
+  ghostId: string,
+  targetUserId: string,
+): Promise<ClaimMergeConflict[]> {
+  const where = claimOverlapWhere(ghostId, targetUserId);
+
+  const candidates = await tx.expense.findMany({
+    where,
+    select: { id: true },
+  });
+  const ids = [...new Set(candidates.map((expense) => expense.id))].sort();
+  for (const id of ids) {
+    await lockExpenseForWrite(tx, id);
+  }
+
+  const expenses = await tx.expense.findMany({
+    where,
+    select: {
+      id: true,
+      note: true,
+      amount: true,
+      currency: true,
+      paidById: true,
+      splits: {
+        where: { userId: { in: [ghostId, targetUserId] } },
+        select: {
+          id: true,
+          userId: true,
+          amount: true,
+          settledAmount: true,
+          allocations: { select: { amount: true } },
+        },
+      },
+    },
+  });
+
+  return findClaimMergeConflicts({ ghostId, targetUserId, expenses });
 }
 
 export async function mergeGhostIntoUser(

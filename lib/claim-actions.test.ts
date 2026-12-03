@@ -48,11 +48,23 @@ function errorOf(result: unknown): string | undefined {
 }
 
 function makeTx(options: { expenses?: unknown[]; adders?: unknown[] } = {}) {
+  const expenses = options.expenses ?? [];
   return {
     contact: { findMany: vi.fn().mockResolvedValue(options.adders ?? []) },
     userClaim: { update: vi.fn().mockResolvedValue({}) },
-    expense: { findMany: vi.fn().mockResolvedValue(options.expenses ?? []) },
+    expense: {
+      // The guard reads candidates (ids only) first, then the locked shape.
+      findMany: vi.fn(async (args: { select?: Record<string, unknown> }) => {
+        if (args.select && Object.keys(args.select).length === 1 && args.select.id === true) {
+          return expenses.map((expense) => ({ id: (expense as { id: string }).id }));
+        }
+        return expenses;
+      }),
+    },
     notice: { createMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    $queryRaw: vi.fn(async (_strings: TemplateStringsArray, expenseId: string) => [
+      { id: expenseId, deletedAt: null },
+    ]),
   };
 }
 
@@ -146,18 +158,35 @@ describe('claimGhost self-share guard', () => {
 
     await claimGhost(undefined, fd({ claimId: CLAIM.id }));
 
-    expect(tx.expense.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          deletedAt: null,
-          OR: [
-            { paidById: GHOST, splits: { some: { userId: VIEWER.id } } },
-            { paidById: VIEWER.id, splits: { some: { userId: GHOST } } },
-          ],
-        }),
+    expect(tx.expense.findMany).toHaveBeenCalledTimes(2);
+    for (const [args] of tx.expense.findMany.mock.calls as [{ where: Record<string, unknown> }][]) {
+      expect(args.where).toMatchObject({
+        deletedAt: null,
+        OR: [
+          { paidById: GHOST, splits: { some: { userId: VIEWER.id } } },
+          { paidById: VIEWER.id, splits: { some: { userId: GHOST } } },
+        ],
+      });
+    }
+    expect(fake.db.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 20_000 });
+  });
+
+  it('locks candidate expenses in id order before the conflict read and merge', async () => {
+    const tx = useTransaction(
+      makeTx({
+        expenses: [sharedExpense({ id: 'expense-b' }), sharedExpense({ id: 'expense-a' })],
       }),
     );
-    expect(fake.db.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 20_000 });
+
+    await claimGhost(undefined, fd({ claimId: CLAIM.id }));
+
+    expect(tx.$queryRaw.mock.calls.map((call) => call[1])).toEqual(['expense-a', 'expense-b']);
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.expense.findMany.mock.invocationCallOrder[1],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      vi.mocked(mergeGhostIntoUser).mock.invocationCallOrder[0],
+    );
   });
 
   it('still merges a harmless 0.00/0.00 self-share', async () => {

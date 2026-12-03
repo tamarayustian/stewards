@@ -1,5 +1,5 @@
 import db from '@/lib/db';
-import { mergeGhostIntoUser } from '@/lib/claims';
+import { lockAndFindClaimMergeConflicts, mergeGhostIntoUser } from '@/lib/claims';
 import { CURRENCIES } from '@/lib/currencies';
 
 type AuthUser = {
@@ -42,7 +42,7 @@ export async function ensureUserRow(user: AuthUser) {
     const contact = await db.user.findUnique({ where: { email } });
 
     if (contact && contact.id !== id) {
-      await db.$transaction(
+      const merged = await db.$transaction(
         async (tx) => {
           await tx.user.upsert({
             where: { id },
@@ -56,12 +56,26 @@ export async function ensureUserRow(user: AuthUser) {
             },
             update: {},
           });
+
+          // Auth must never fail because the ledger needs a human decision. If
+          // the merge would create a payer self-share, leave the ghost in place
+          // and make sure a pending claim exists so /auth/claim can explain it.
+          const conflicts = await lockAndFindClaimMergeConflicts(tx, contact.id, id);
+          if (conflicts.length > 0) {
+            await tx.userClaim.createMany({
+              data: [{ userId: id, ghostId: contact.id }],
+              skipDuplicates: true,
+            });
+            return false;
+          }
+
           await mergeGhostIntoUser(tx, contact.id, id);
           await tx.user.update({ where: { id }, data: { email } });
+          return true;
         },
         { timeout: 20_000 },
       );
-      return { merged: true as const, email };
+      return { merged, email };
     }
   }
 
