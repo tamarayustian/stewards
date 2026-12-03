@@ -35,20 +35,6 @@ import { planSettlementUnwind } from '@/lib/settlement-unwind';
 import { summarizePairCredits } from '@/lib/outstanding';
 import { rebuildPairAllocations, resetPayerSelfSplit, toCents } from '@/lib/settlements';
 
-/**
- * The payer's own share is never a debt: the rebuild reads splits pair-scoped,
- * and a split whose debtor is the payer matches neither direction, so money
- * parked there can never be settled or counted. Reject it on write so no new
- * expense can create such a share. (Legacy rows survive; `deleteGroup` and the
- * group counts ignore them so no group is wedged.)
- */
-function payerShare(
-  splits: { userId: string; amount: Prisma.Decimal }[],
-  payerId: string,
-): Prisma.Decimal {
-  return splits.find((split) => split.userId === payerId)?.amount ?? new Prisma.Decimal(0);
-}
-
 /** One wording for every owner-only rejection, so the UI can surface it verbatim. */
 function ownerOnly(action: string) {
   return { ok: false as const, error: `Only the group owner can ${action}.` };
@@ -116,6 +102,13 @@ export async function createExpense(_prev: unknown, formData: FormData) {
     return { error: 'The payer must be part of this expense.' };
   }
 
+  // Natural shares include the payer's own share, but an expense still needs
+  // someone to owe the payer. Keep the no-solo compatibility rule here, before
+  // any write.
+  if (!finalParticipantIds.some((id) => id !== payerId)) {
+    return { error: 'Choose at least one person to split with.' };
+  }
+
   // Read each participant's amount; splits must match the total exactly.
   const splits: { userId: string; amount: Prisma.Decimal }[] = [];
   let splitCents = new Prisma.Decimal(0);
@@ -136,10 +129,6 @@ export async function createExpense(_prev: unknown, formData: FormData) {
         .dividedBy(100)
         .toFixed(2)}.`,
     };
-  }
-
-  if (payerShare(splits, payerId).gt(0)) {
-    return { error: "The payer's own share must be 0.00 — they covered the expense." };
   }
 
   const viewer = await db.user.findUnique({
@@ -503,7 +492,9 @@ export async function unsettleExpense(_prev: unknown, formData: FormData) {
     expense.paidById === user.id ? (formData.get('splitUserId') as string) || user.id : user.id;
 
   const split = expense.splits.find((row) => row.userId === splitUserId);
-  if (!split) {
+  // Paying yourself is not a payment, so the payer's own share has nothing to
+  // un-settle either — even when its natural amount is non-zero.
+  if (!split || splitUserId === expense.paidById) {
     return { error: 'Nothing to un-settle on this expense.' };
   }
 
@@ -1157,6 +1148,12 @@ export async function editExpense(_prev: unknown, formData: FormData) {
     return { error: 'The payer must be part of this expense.' };
   }
 
+  // Same no-solo rule as `createExpense`: a natural payer share is valid, but
+  // the payer still needs at least one other participant to owe them.
+  if (!finalParticipantIds.some((id) => id !== payerId)) {
+    return { error: 'Choose at least one person to split with.' };
+  }
+
   // Read each participant's amount; splits must match the total exactly.
   const splits: { userId: string; amount: Prisma.Decimal }[] = [];
   let splitCents = new Prisma.Decimal(0);
@@ -1177,10 +1174,6 @@ export async function editExpense(_prev: unknown, formData: FormData) {
         .dividedBy(100)
         .toFixed(2)}.`,
     };
-  }
-
-  if (payerShare(splits, payerId).gt(0)) {
-    return { error: "The payer's own share must be 0.00 — they covered the expense." };
   }
 
   // One rebuild per pair, same remote-pooled-database budget as `createExpense`.

@@ -251,6 +251,111 @@ describe('createExpense (member retention)', () => {
     );
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, 'user-2');
   });
+
+  it('accepts a natural payer share as part of the exact all-shares total', async () => {
+    fake.db.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.create.mockResolvedValue({
+      id: 'expense-1',
+      groupId: GROUP,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+
+    await createExpense(
+      undefined,
+      fd({
+        groupId: GROUP,
+        amount: '10.00',
+        paidById: VIEWER.id,
+        currency: 'HKD',
+        occurredAt: '2026-01-15',
+        [`amount_${VIEWER.id}`]: '4.00',
+        [`amount_${PAYER}`]: '6.00',
+      }),
+    );
+
+    expect(tx.expense.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          paidById: VIEWER.id,
+          splits: {
+            create: [
+              { userId: VIEWER.id, amount: dec(4) },
+              { userId: PAYER, amount: dec(6) },
+            ],
+          },
+        }),
+      }),
+    );
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+  });
+
+  it('rejects a natural-share sum that does not match the total', async () => {
+    fake.db.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+    useTransaction(makeTx({ role: 'member' }));
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          groupId: GROUP,
+          amount: '10.00',
+          paidById: VIEWER.id,
+          currency: 'HKD',
+          occurredAt: '2026-01-15',
+          [`amount_${VIEWER.id}`]: '4.00',
+          [`amount_${PAYER}`]: '5.00',
+        }),
+      ),
+    ).resolves.toEqual({ error: 'Splits must add up to 10.00. They total 9.00.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a group expense whose only participant is the payer', async () => {
+    fake.db.group.findFirst.mockResolvedValue({ id: GROUP, members: [{ userId: VIEWER.id }] });
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          groupId: GROUP,
+          amount: '10.00',
+          paidById: VIEWER.id,
+          currency: 'HKD',
+          occurredAt: '2026-01-15',
+          [`amount_${VIEWER.id}`]: '10.00',
+        }),
+      ),
+    ).resolves.toEqual({ error: 'Choose at least one person to split with.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a direct expense with no one else to split with', async () => {
+    fake.db.contact.findMany.mockResolvedValue([]);
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          amount: '10.00',
+          paidById: VIEWER.id,
+          currency: 'HKD',
+          occurredAt: '2026-01-15',
+          [`amount_${VIEWER.id}`]: '10.00',
+        }),
+      ),
+    ).resolves.toEqual({ error: 'Choose at least one person to split with.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
 });
 
 describe('renameGroup', () => {
@@ -709,6 +814,54 @@ describe('editExpense (participant editing)', () => {
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
   });
 
+  it('accepts a natural payer share on edit', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.findFirst.mockResolvedValue(freshShape());
+
+    await editExpense(
+      undefined,
+      editForm([VIEWER.id, PAYER], { [VIEWER.id]: '4.00', [PAYER]: '6.00' }),
+    );
+
+    expect(tx.expenseSplit.upsert).toHaveBeenCalledWith({
+      where: { expenseId_userId: { expenseId: 'expense-1', userId: VIEWER.id } },
+      create: { expenseId: 'expense-1', userId: VIEWER.id, amount: dec(4) },
+      update: { amount: dec(4) },
+    });
+    expect(tx.expenseSplit.upsert).toHaveBeenCalledWith({
+      where: { expenseId_userId: { expenseId: 'expense-1', userId: PAYER } },
+      create: { expenseId: 'expense-1', userId: PAYER, amount: dec(6) },
+      update: { amount: dec(6) },
+    });
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+  });
+
+  it('rejects a natural-share edit that does not add up to the total', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    useTransaction(makeTx({ role: 'member' }));
+
+    await expect(
+      editExpense(
+        undefined,
+        editForm([VIEWER.id, PAYER], { [VIEWER.id]: '4.00', [PAYER]: '5.00' }),
+      ),
+    ).resolves.toEqual({
+      error: 'Splits must add up to 10.00. They total 9.00.',
+    });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects an edit whose only participant is the payer', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense());
+    useTransaction(makeTx({ role: 'member' }));
+
+    await expect(
+      editExpense(undefined, editForm([VIEWER.id], { [VIEWER.id]: '10.00' })),
+    ).resolves.toEqual({ error: 'Choose at least one person to split with.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
   it('rejects a payer outside the submitted participant set', async () => {
     fake.db.expense.findFirst.mockResolvedValue(groupExpense());
     useTransaction(makeTx({ role: 'member' }));
@@ -838,6 +991,22 @@ describe('settleExpense (member retention)', () => {
       data: expect.objectContaining({ action: 'settlement.created' }),
     });
   });
+
+  it('refuses to settle a non-zero payer self-share', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: GROUP,
+      paidById: VIEWER.id,
+      currency: 'HKD',
+      splits: [{ id: 'split-1', userId: VIEWER.id, amount: dec(4), settledAmount: dec(0) }],
+    });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+
+    await expect(
+      settleExpense(undefined, fd({ expenseId: 'expense-1', splitUserId: VIEWER.id })),
+    ).resolves.toEqual({ error: 'Nothing to settle on this expense.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+    expect(tx.settlement.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('unsettleExpense (member retention)', () => {
@@ -875,6 +1044,27 @@ describe('unsettleExpense (member retention)', () => {
     });
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, PAYER, VIEWER.id);
   });
+
+  it('refuses to un-settle a non-zero payer self-share', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      paidById: VIEWER.id,
+      splits: [{ id: 'split-1', userId: VIEWER.id }],
+    });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    // If the self-share guard were missing, these rows would close a settlement.
+    tx.expenseSplit.findUnique.mockResolvedValue({ amount: dec(4), settledAmount: dec(4) });
+    tx.settlementAllocation.findMany
+      .mockResolvedValueOnce([{ settlementId: 'settlement-1' }])
+      .mockResolvedValueOnce([{ settlementId: 'settlement-1', splitId: 'split-1' }]);
+    tx.settlement.findMany.mockResolvedValue([settlementRow()]);
+    tx.expenseSplit.findMany.mockResolvedValue([{ expense: { groupId: GROUP } }]);
+
+    await expect(
+      unsettleExpense(undefined, fd({ expenseId: 'expense-1', splitUserId: VIEWER.id })),
+    ).resolves.toEqual({ error: 'Nothing to un-settle on this expense.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+    expect(tx.settlement.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('settleAll (member retention)', () => {
@@ -907,5 +1097,15 @@ describe('settleAll (member retention)', () => {
       }),
     });
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
+    // A self-share can never reach `groupSettleAllTargets`: only expenses paid
+    // by someone else are read, so the viewer is always the debtor.
+    expect(tx.expenseSplit.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          userId: VIEWER.id,
+          expense: expect.objectContaining({ paidById: { not: VIEWER.id } }),
+        }),
+      }),
+    );
   });
 });
