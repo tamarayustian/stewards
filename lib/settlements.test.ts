@@ -261,8 +261,10 @@ describe('resetPayerSelfSplit', () => {
     const tx = {
       expenseSplit: {
         findUnique: vi.fn().mockResolvedValue({ id: 'split-payer' }),
-        update: vi.fn(async ({ data }: { data: { settledAmount: unknown } }) => {
+        update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
           order.push('update');
+          // Projection-only: the payer's natural amount is never rewritten here.
+          expect(Object.keys(data).sort()).toEqual(['settledAmount', 'settledAt']);
           expect(toCents(data.settledAmount as never)).toBe(0);
         }),
       },

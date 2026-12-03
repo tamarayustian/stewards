@@ -325,15 +325,15 @@ describe.skipIf(!RUN)('participant editing against the real ledger', () => {
     expect(await db.settlementAllocation.count({ where: { settlementId: payment.id } })).toBe(1);
   });
 
-  it('clears a fallback payer’s settled self-share when the payer changes', async () => {
+  it('preserves a natural payer self-share when the payer changes', async () => {
     const [a, b, c] = fixture.users;
     const expense = await createExpense({
       amount: '30.00',
       occurredAt: '2026-12-01T00:00:00.000Z',
       splits: [
-        { userId: a.id, amount: '0.00' },
+        { userId: a.id, amount: '5.00' },
         { userId: b.id, amount: '10.00' },
-        { userId: c.id, amount: '20.00' },
+        { userId: c.id, amount: '15.00' },
       ],
     });
 
@@ -352,23 +352,34 @@ describe.skipIf(!RUN)('participant editing against the real ledger', () => {
       payerId: b.id,
       amount: '30.00',
       splits: [
-        { userId: b.id, amount: '0.00' },
-        { userId: c.id, amount: '30.00' },
+        { userId: a.id, amount: '5.00' },
+        { userId: b.id, amount: '10.00' },
+        { userId: c.id, amount: '15.00' },
       ],
     });
 
+    // The new payer keeps the amount the form submitted and loses only its
+    // settled projection.
     const selfShare = await split(expense.id, b.id);
-    expect(toCents(selfShare!.amount)).toBe(0);
+    expect(toCents(selfShare!.amount)).toBe(1000);
     expect(toCents(selfShare!.settledAmount)).toBe(0);
     expect(selfShare!.settledAt).toBeNull();
     expect(selfShare!.allocations).toHaveLength(0);
 
-    expect(await split(expense.id, a.id)).toBeNull();
-    const cSplit = await split(expense.id, c.id);
-    expect(toCents(cSplit!.amount)).toBe(3000);
-    expect(toCents(cSplit!.settledAmount)).toBe(0);
+    // The old payer and the other participant become non-payer shares at the
+    // same natural amounts.
+    const aShare = await split(expense.id, a.id);
+    expect(toCents(aShare!.amount)).toBe(500);
+    expect(toCents(aShare!.settledAmount)).toBe(0);
+    const cShare = await split(expense.id, c.id);
+    expect(toCents(cShare!.amount)).toBe(1500);
+    expect(toCents(cShare!.settledAmount)).toBe(0);
 
+    // The B-to-A payment funded B's old borrower share, which no longer exists
+    // in that direction, so it becomes pair credit rather than an allocation.
     expect(await db.settlementAllocation.count({ where: { settlementId: payment.id } })).toBe(0);
-    expect((await credit(b.id, a.id)).map((row) => toCents(row.amount))).toEqual([1000]);
+    const credits = await credit(b.id, a.id);
+    expect(credits.map((row) => toCents(row.amount))).toEqual([1000]);
+    expect(credits[0]!.inViewersFavor).toBe(true);
   });
 });

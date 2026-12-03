@@ -19,7 +19,7 @@ import { expenseDateMax, localExpenseDateKey } from '@/lib/expense-date';
 import { eligibleEditParticipants } from '@/lib/expense-participants';
 import { formatMoney } from '@/lib/money';
 import { fetchExchangeRate } from '@/lib/rates';
-import { equalAmounts, formatAmount, totalCents } from '@/lib/splits';
+import { equalParticipantAmounts, formatAmount, totalCents } from '@/lib/splits';
 
 type Mode = 'group' | 'direct';
 
@@ -101,13 +101,11 @@ export function AddExpenseForm({
   const [friends, setFriends] = useState<UserOption[]>(users);
   const [showAddFriend, setShowAddFriend] = useState(false);
   const [totalAmount, setTotalAmount] = useState(initialExpense?.amount ?? '');
-  const [amounts, setAmounts] = useState<Record<string, string>>(() => {
-    const initial = { ...(initialExpense?.splits ?? {}) };
-    // Legacy expenses may carry a non-zero payer share. The server now rejects
-    // one, so start the form from the corrected shape the user has to assign.
-    if (initialExpense) initial[initialExpense.paidById] = '0.00';
-    return initial;
-  });
+  // Every split is a natural bill share, including the payer's. Editing starts
+  // from exactly what is stored so a payer self-share is never flattened.
+  const [amounts, setAmounts] = useState<Record<string, string>>(() => ({
+    ...(initialExpense?.splits ?? {}),
+  }));
   const [note, setNote] = useState(initialExpense?.note ?? '');
   const [occurredAt, setOccurredAt] = useState(initialExpense?.occurredAt ?? '');
   const today = useSyncExternalStore(
@@ -131,6 +129,9 @@ export function AddExpenseForm({
   const friend = useAddFriend((added) => {
     setFriends((prev) => (prev.some((f) => f.id === added.id) ? prev : [...prev, added]));
     setSelectedUsers((prev) => (prev.includes(added.id) ? prev : [...prev, added.id]));
+    // A newly added friend joins at 0.00 (the same rule as editing), leaving
+    // everyone else's custom shares untouched.
+    setAmounts((prev) => (prev[added.id] === undefined ? { ...prev, [added.id]: '0.00' } : prev));
     setShowAddFriend(false);
   });
   const { copied, copyInviteLink } = useInviteLink();
@@ -216,17 +217,15 @@ export function AddExpenseForm({
       )
     : [];
 
-  // The payer must be one of the people in the split. Returns the payer id that
-  // will be in effect after this change, so the equal split can be spread with
-  // it in the same tick: `setPayerId` alone would leave the caller computing the
-  // split against the stale id and hand a share to the viewer's read-only row,
-  // which is never submitted.
-  function resolvePayer(nextParticipants: Participant[]): string {
-    if (nextParticipants.some((p) => p.id === payerId)) return payerId;
-    const fallback =
-      nextParticipants.find((p) => p.id === currentUserId)?.id ?? nextParticipants[0]?.id ?? '';
-    setPayerId(fallback);
-    return fallback;
+  // The payer must be one of the people in the split. When a participant set
+  // change removes the payer, fall back to the viewer (or the first remaining
+  // person) so the select never points at someone who isn't listed. Split
+  // amounts no longer depend on who paid.
+  function resolvePayer(nextParticipants: Participant[]): void {
+    if (nextParticipants.some((p) => p.id === payerId)) return;
+    setPayerId(
+      nextParticipants.find((p) => p.id === currentUserId)?.id ?? nextParticipants[0]?.id ?? '',
+    );
   }
 
   function chooseMode(next: Mode) {
@@ -238,14 +237,14 @@ export function AddExpenseForm({
         id: m.id,
         name: m.id === currentUserId ? 'You' : m.name,
       }));
-      const payer = resolvePayer(rows);
+      resolvePayer(rows);
       if (first && !customized) {
-        setAmounts(equalAmounts(rows, totalAmount, payer));
+        setAmounts(equalParticipantAmounts(rows, totalAmount));
       }
     } else {
-      const payer = resolvePayer(directParticipants);
+      resolvePayer(directParticipants);
       if (!customized) {
-        setAmounts(equalAmounts(directParticipants, totalAmount, payer));
+        setAmounts(equalParticipantAmounts(directParticipants, totalAmount));
       }
     }
   }
@@ -262,7 +261,7 @@ export function AddExpenseForm({
       ...next.map((u) => ({ id: u, name: friends.find((f) => f.id === u)?.name ?? 'Friend' })),
     ];
 
-    const payer = resolvePayer(rows);
+    resolvePayer(rows);
 
     if (customized) {
       setAmounts((prev) => {
@@ -273,21 +272,23 @@ export function AddExpenseForm({
         return nextAmounts;
       });
     } else {
-      setAmounts(equalAmounts(rows, totalAmount, payer));
+      setAmounts(equalParticipantAmounts(rows, totalAmount));
     }
   }
 
   function removeParticipant(id: string) {
     const next = editParticipantState.filter((person) => person.id !== id);
     setEditParticipantState(next);
-    const payer = resolvePayer(next);
+    resolvePayer(next);
     setAmounts((prev) => {
       if (customized) {
+        // A custom share belongs to the person; removing them never
+        // redistributes it onto everyone else.
         const nextAmounts = { ...prev };
         delete nextAmounts[id];
         return nextAmounts;
       }
-      return equalAmounts(next, totalAmount, payer);
+      return equalParticipantAmounts(next, totalAmount);
     });
   }
 
@@ -310,13 +311,13 @@ export function AddExpenseForm({
       id: m.id,
       name: m.id === currentUserId ? 'You' : m.name,
     }));
-    const payer = resolvePayer(rows);
-    if (!customized) setAmounts(equalAmounts(rows, totalAmount, payer));
+    resolvePayer(rows);
+    if (!customized) setAmounts(equalParticipantAmounts(rows, totalAmount));
   }
 
   function handleTotalChange(value: string) {
     setTotalAmount(value);
-    if (!customized) setAmounts(equalAmounts(participantsRefresh(), value, payerId));
+    if (!customized) setAmounts(equalParticipantAmounts(participantsRefresh(), value));
   }
 
   function participantsRefresh(): Participant[] {
@@ -333,7 +334,7 @@ export function AddExpenseForm({
   }
 
   function splitEquallyNow() {
-    setAmounts(equalAmounts(participantsRefresh(), totalAmount, payerId));
+    setAmounts(equalParticipantAmounts(participantsRefresh(), totalAmount));
     setCustomized(false);
   }
 
@@ -411,14 +412,10 @@ export function AddExpenseForm({
     </div>
   );
 
-  // The payer's row is rendered read-only and never submitted, so its amount is
-  // not part of the split the server will validate.
-  const splitSumCents = participants.reduce(
-    (sum, p) => (p.id === payerId ? sum : sum + totalCents(amounts[p.id] ?? '')),
-    0,
-  );
+  // Every participant's amount is part of the bill, including the payer's, so
+  // the whole row set must add up to the total.
+  const splitSumCents = participants.reduce((sum, p) => sum + totalCents(amounts[p.id] ?? ''), 0);
   const totalCentsValue = totalCents(totalAmount);
-  const borrowerCount = participants.filter((p) => p.id !== payerId).length;
   const diff = totalCentsValue - splitSumCents;
   // A payer-only participant set has nothing to assign: the server rejects the
   // resulting 0.00 sum, so say why instead of surfacing that error.
@@ -670,11 +667,11 @@ export function AddExpenseForm({
             onChange={(e) => {
               const next = e.target.value;
               setPayerId(next);
-              setAmounts((prev) =>
-                customized
-                  ? { ...prev, [next]: '0.00' }
-                  : equalAmounts(participantsRefresh(), totalAmount, next),
-              );
+              // A payer change never rewrites amounts: a customized split keeps
+              // every submitted share, and an equal split is payer-agnostic.
+              if (!customized) {
+                setAmounts(equalParticipantAmounts(participantsRefresh(), totalAmount));
+              }
             }}
           >
             {payerOptions.map((p) => (
@@ -689,7 +686,7 @@ export function AddExpenseForm({
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <Label>Split</Label>
             <span className="text-[11px] text-ink-muted">
-              Each amount is what that person owes back to {payerName}.
+              Each amount is that person&apos;s share of the bill. Only the others owe {payerName}.
             </span>
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -708,57 +705,36 @@ export function AddExpenseForm({
             </Button>
           </div>
           <div className="mt-3 divide-y divide-line border-y border-line">
-            {participants.map((p) =>
-              p.id === payerId ? (
-                <div key={p.id} className="flex items-center gap-3 py-2.5">
-                  <PersonAvatar name={p.name} size="sm" />
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{p.name}</span>
-                  <span className="num text-[11px] text-ink-muted">
-                    Paid · {CURRENCIES[currency].symbol}0.00
-                  </span>
-                  {initialExpense && (
-                    <button
-                      type="button"
-                      onClick={() => removeParticipant(p.id)}
-                      aria-label={`Remove ${p.name}`}
-                      className="text-ink-muted transition-colors hover:text-rust"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  )}
+            {participants.map((p) => (
+              <div key={p.id} className="flex items-center gap-3 py-2.5">
+                <PersonAvatar name={p.name} size="sm" />
+                <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{p.name}</span>
+                {p.id === payerId && <span className="eyebrow text-sage">Paid</span>}
+                <div className="flex items-baseline gap-1">
+                  <span className="text-[11px] text-ink-muted">{CURRENCIES[currency].symbol}</span>
+                  <input
+                    name={`amount_${p.id}`}
+                    type="text"
+                    inputMode="decimal"
+                    value={amounts[p.id] ?? ''}
+                    onChange={(e) => handleAmountChange(p.id, e.target.value)}
+                    placeholder="0.00"
+                    aria-label={`${p.name}'s share`}
+                    className="num w-24 border-0 bg-transparent p-0 text-right text-[13px] text-ink outline-none placeholder:text-ink-muted/40"
+                  />
                 </div>
-              ) : (
-                <div key={p.id} className="flex items-center gap-3 py-2.5">
-                  <PersonAvatar name={p.name} size="sm" />
-                  <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{p.name}</span>
-                  <div className="flex items-baseline gap-1">
-                    <span className="text-[11px] text-ink-muted">
-                      {CURRENCIES[currency].symbol}
-                    </span>
-                    <input
-                      name={`amount_${p.id}`}
-                      type="text"
-                      inputMode="decimal"
-                      value={amounts[p.id] ?? ''}
-                      onChange={(e) => handleAmountChange(p.id, e.target.value)}
-                      placeholder="0.00"
-                      aria-label={`${p.name}'s share`}
-                      className="num w-24 border-0 bg-transparent p-0 text-right text-[13px] text-ink outline-none placeholder:text-ink-muted/40"
-                    />
-                  </div>
-                  {initialExpense && (
-                    <button
-                      type="button"
-                      onClick={() => removeParticipant(p.id)}
-                      aria-label={`Remove ${p.name}`}
-                      className="text-ink-muted transition-colors hover:text-rust"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-              ),
-            )}
+                {initialExpense && (
+                  <button
+                    type="button"
+                    onClick={() => removeParticipant(p.id)}
+                    aria-label={`Remove ${p.name}`}
+                    className="text-ink-muted transition-colors hover:text-rust"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
 
           {initialExpense && (
@@ -797,8 +773,8 @@ export function AddExpenseForm({
               {removedParticipants.length > 0 && (
                 <p className="mt-2 border border-rust/30 bg-rust/10 px-2.5 py-2 text-[11.5px] leading-snug text-rust">
                   Removing {removedParticipants.map((person) => person.name).join(', ')} is allowed.
-                  Their share will be reallocated across the remaining people, and any payments
-                  already settled against it may move to another share or become credit.
+                  Their share comes off this expense, so adjust the amounts to match the total. Any
+                  payments already settled against it may move to another share or become credit.
                 </p>
               )}
             </div>
@@ -841,7 +817,7 @@ export function AddExpenseForm({
         </div>
         <p className="eyebrow mt-5">Each pays</p>
         <Money
-          amount={totalCentsValue / 100 / Math.max(1, borrowerCount)}
+          amount={totalCentsValue / 100 / Math.max(1, participants.length)}
           currency={currency}
           className="mt-1 block text-[29px] leading-none text-ink"
         />
@@ -858,7 +834,7 @@ export function AddExpenseForm({
                     : 'Direct'}
               </span>
               <Money
-                amount={p.id === payerId ? 0 : totalCents(amounts[p.id] ?? '') / 100}
+                amount={totalCents(amounts[p.id] ?? '') / 100}
                 currency={currency}
                 className="text-[13px] text-ink"
               />
@@ -880,7 +856,11 @@ export function AddExpenseForm({
           </>
         )}
 
-        <Button type="submit" disabled={pending || noBorrowers} className="mt-5 w-full">
+        <Button
+          type="submit"
+          disabled={pending || noBorrowers || diff !== 0}
+          className="mt-5 w-full"
+        >
           {initialExpense
             ? pending
               ? 'Saving changes...'

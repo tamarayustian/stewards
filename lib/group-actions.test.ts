@@ -730,10 +730,11 @@ describe('editExpense (participant editing)', () => {
     participantIds: string[],
     amounts: Record<string, string> = {},
     paidById = VIEWER.id,
+    amount = '10.00',
   ) =>
     fd({
       expenseId: 'expense-1',
-      amount: '10.00',
+      amount,
       paidById,
       occurredAt: '2026-01-15',
       participantIds,
@@ -831,6 +832,59 @@ describe('editExpense (participant editing)', () => {
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, PAYER);
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, VIEWER.id, 'user-3');
     expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, PAYER, 'user-3');
+  });
+
+  it('keeps a customized natural share and resets only the new payer projection', async () => {
+    fake.db.expense.findFirst.mockResolvedValue(groupExpense([VIEWER.id, PAYER, 'user-3']));
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.findFirst.mockResolvedValue(freshShape([VIEWER.id, PAYER, 'user-3']));
+
+    await editExpense(
+      undefined,
+      editForm(
+        [VIEWER.id, PAYER, 'user-3'],
+        { [VIEWER.id]: '5.00', [PAYER]: '10.00', 'user-3': '15.00' },
+        PAYER,
+        '30.00',
+      ),
+    );
+
+    expect(tx.expense.update).toHaveBeenCalledWith({
+      where: { id: 'expense-1' },
+      data: expect.objectContaining({ paidById: PAYER }),
+    });
+    // The submitted natural shares are written unchanged: the new payer keeps
+    // their bill share instead of being flattened to 0.00.
+    for (const [userId, amount] of [
+      [VIEWER.id, '5.00'],
+      [PAYER, '10.00'],
+      ['user-3', '15.00'],
+    ] as const) {
+      expect(tx.expenseSplit.upsert).toHaveBeenCalledWith({
+        where: { expenseId_userId: { expenseId: 'expense-1', userId } },
+        create: { expenseId: 'expense-1', userId, amount: dec(amount) },
+        update: { amount: dec(amount) },
+      });
+    }
+
+    // The projection reset runs before the pairs rebuild, so the rebuild sees
+    // a clean self-share rather than re-applying the released payment.
+    expect(resetPayerSelfSplit).toHaveBeenCalledWith(tx, 'expense-1', PAYER);
+    const resetOrder = vi.mocked(resetPayerSelfSplit).mock.invocationCallOrder[0]!;
+
+    for (const [userAId, userBId] of [
+      [VIEWER.id, PAYER],
+      [VIEWER.id, 'user-3'],
+      [PAYER, 'user-3'],
+    ]) {
+      const call = vi
+        .mocked(rebuildPairAllocations)
+        .mock.calls.findIndex(([, a, b]) => a === userAId && b === userBId);
+      expect(call).toBeGreaterThanOrEqual(0);
+      expect(vi.mocked(rebuildPairAllocations).mock.invocationCallOrder[call]!).toBeGreaterThan(
+        resetOrder,
+      );
+    }
   });
 
   it('includes a participant dropped by a concurrent edit in the rebuild', async () => {
