@@ -48,6 +48,46 @@ export function hasOutstandingShare(
 }
 
 /**
+ * The columns that decide whether a split is debt: who holds the share, who
+ * paid, and the share's amount and cleared projection.
+ *
+ * A split held by the payer is a self-share. It records part of the payer's own
+ * bill, carries no debt, and can never be settled, whatever its amount.
+ */
+export type DebtShareInput = {
+  splitUserId: string;
+  payerId: string;
+  amount: Prisma.Decimal | string;
+  settledAmount: Prisma.Decimal | string;
+};
+
+/**
+ * Outstanding debt for one split, or zero when the split is the payer's own
+ * share. This is the debt-aware wrapper around `outstandingCents`; reach for it
+ * whenever the payer is known, because the raw arithmetic alone cannot tell a
+ * positive self-share from a borrow.
+ */
+export function debtOutstandingCents(input: DebtShareInput): number {
+  if (input.splitUserId === input.payerId) return 0;
+  return outstandingCents(input.amount, input.settledAmount);
+}
+
+/** `debtOutstandingCents` in major units, for display and Decimal math. */
+export function debtOutstandingDecimal(input: DebtShareInput): Prisma.Decimal {
+  if (input.splitUserId === input.payerId) return new PrismaValue.Decimal(0);
+  return outstandingDecimal(input.amount, input.settledAmount);
+}
+
+/**
+ * Whether a split carries debt. Unlike `hasOutstandingShare`, a non-zero payer
+ * self-share is not a debt; only a non-payer remainder is.
+ */
+export function hasOutstandingDebt(input: DebtShareInput): boolean {
+  if (input.splitUserId === input.payerId) return false;
+  return hasOutstandingShare(input.amount, input.settledAmount);
+}
+
+/**
  * A payment can outlive the debt it was recorded against (an expense was edited
  * down or deleted). The unallocated remainder is credit: money the payer has
  * already handed over that no split is waiting for. It is displayed next to a

@@ -3,14 +3,97 @@ import { describe, expect, it } from 'vitest';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { Prisma as PrismaValue } from '@/lib/generated/prisma/browser';
 import {
+  debtOutstandingCents,
+  debtOutstandingDecimal,
+  hasOutstandingDebt,
   hasOutstandingShare,
   outstandingCents,
   outstandingDecimal,
   summarizePairCredits,
   type CreditSettlement,
+  type DebtShareInput,
 } from './outstanding';
 
 const dec = (value: string) => new Prisma.Decimal(value);
+
+function debtShare(partial: Partial<DebtShareInput>): DebtShareInput {
+  return {
+    splitUserId: 'me',
+    payerId: 'alex',
+    amount: '0.00',
+    settledAmount: '0.00',
+    ...partial,
+  };
+}
+
+describe('debtOutstandingCents', () => {
+  it('returns zero for any non-zero payer self-share', () => {
+    for (const amount of ['92.01', '149.86', '165.00', '166.34']) {
+      expect(
+        debtOutstandingCents(debtShare({ splitUserId: 'payer', payerId: 'payer', amount })),
+      ).toBe(0);
+    }
+  });
+
+  it('delegates a non-payer remainder to the raw helper', () => {
+    expect(
+      debtOutstandingCents(
+        debtShare({ splitUserId: 'me', payerId: 'alex', amount: '100.00', settledAmount: '25.25' }),
+      ),
+    ).toBe(7475);
+  });
+});
+
+describe('debtOutstandingDecimal', () => {
+  it('returns zero major units for a self-share', () => {
+    for (const amount of ['92.01', '149.86', '165.00', '166.34']) {
+      const value = debtOutstandingDecimal(
+        debtShare({ splitUserId: 'payer', payerId: 'payer', amount }),
+      );
+      expect(value).toBeInstanceOf(PrismaValue.Decimal);
+      expect(value.toFixed(2)).toBe('0.00');
+    }
+  });
+
+  it('delegates a non-payer remainder to the raw helper', () => {
+    expect(
+      debtOutstandingDecimal(
+        debtShare({ splitUserId: 'me', payerId: 'alex', amount: '100.00', settledAmount: '25.25' }),
+      ).toFixed(2),
+    ).toBe('74.75');
+  });
+});
+
+describe('hasOutstandingDebt', () => {
+  it('never treats a self-share as a debt, whatever its amount', () => {
+    for (const amount of ['0.00', '92.01', '149.86', '165.00', '166.34']) {
+      expect(
+        hasOutstandingDebt(debtShare({ splitUserId: 'payer', payerId: 'payer', amount })),
+      ).toBe(false);
+    }
+  });
+
+  it('keeps a part-paid non-payer share outstanding', () => {
+    expect(
+      hasOutstandingDebt(
+        debtShare({ splitUserId: 'me', payerId: 'alex', amount: '100.00', settledAmount: '25.25' }),
+      ),
+    ).toBe(true);
+  });
+
+  it('drops a fully cleared non-payer share', () => {
+    expect(
+      hasOutstandingDebt(
+        debtShare({
+          splitUserId: 'me',
+          payerId: 'alex',
+          amount: '100.00',
+          settledAmount: '100.00',
+        }),
+      ),
+    ).toBe(false);
+  });
+});
 
 describe('outstandingCents', () => {
   it('subtracts cleared from amount', () => {
