@@ -7,19 +7,19 @@ const d = (n: string) => new Prisma.Decimal(n);
 
 describe('summarizeGroupBalances', () => {
   const dinner: GroupExpenseRow = {
-    amount: d('100'),
+    amount: d('150'),
     currency: 'HKD',
     rate: null,
     paidById: 'me',
     splits: [
-      { userId: 'me', amount: d('100'), settledAmount: d('0') },
+      { userId: 'me', amount: d('50'), settledAmount: d('0') },
       { userId: 'a', amount: d('50'), settledAmount: d('0') },
       { userId: 'b', amount: d('50'), settledAmount: d('50') },
     ],
   };
 
   it('counts the whole expense once in the group total', () => {
-    expect(summarizeGroupBalances([dinner], 'me', 'HKD').total.toFixed(2)).toBe('100.00');
+    expect(summarizeGroupBalances([dinner], 'me', 'HKD').total.toFixed(2)).toBe('150.00');
   });
 
   it('collects only outstanding shares from others', () => {
@@ -53,7 +53,10 @@ describe('summarizeGroupBalances', () => {
       currency: 'USD',
       rate: '7.8',
       paidById: 'me',
-      splits: [{ userId: 'a', amount: d('50'), settledAmount: d('0') }],
+      splits: [
+        { userId: 'me', amount: d('50'), settledAmount: d('0') },
+        { userId: 'a', amount: d('50'), settledAmount: d('0') },
+      ],
     };
     const result = summarizeGroupBalances([trip], 'me', 'HKD');
 
