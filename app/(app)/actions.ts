@@ -6,11 +6,10 @@ import { redirect } from 'next/navigation';
 
 import { getCurrentUser } from '@/lib/auth';
 import { getPairBalances } from '@/lib/balances';
-import { claimMergeConflictMessage } from '@/lib/claim-merge';
 import {
   countPendingClaims,
   listPendingClaims,
-  lockAndFindClaimMergeConflicts,
+  lockAndPlanClaimSelfShareNormalizations,
   mergeGhostIntoUser,
   syncPendingClaims,
 } from '@/lib/claims';
@@ -1914,20 +1913,21 @@ export async function claimGhost(
         select: { ownerId: true },
       });
 
-      // Lock the candidate expenses first, then run the conflict check against
-      // the locked rows. A conflicting merge aborts before any write.
-      const conflicts = await lockAndFindClaimMergeConflicts(tx, claim.ghostId, user.id);
-      if (conflicts.length > 0) {
-        // Abort before marking the claim or touching any row: the caller must
-        // fix the expense first, then retry from a clean merge.
-        return { error: claimMergeConflictMessage(conflicts) };
-      }
+      // Lock the candidate expenses first, then plan the projection resets
+      // against the locked rows. A clean non-zero self-share needs no reset and
+      // never blocks the claim; only settled money on the surviving self-share is
+      // normalized, preserving its amount.
+      const normalizations = await lockAndPlanClaimSelfShareNormalizations(
+        tx,
+        claim.ghostId,
+        user.id,
+      );
 
       await tx.userClaim.update({
         where: { id: claim.id },
         data: { status: 'claimed', resolvedAt: new Date() },
       });
-      await mergeGhostIntoUser(tx, claim.ghostId, user.id);
+      await mergeGhostIntoUser(tx, claim.ghostId, user.id, normalizations);
       if (adders.length > 0) {
         await tx.notice.createMany({
           data: adders.map((adder) => ({

@@ -1,4 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/lib/settlements', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/settlements')>();
+  return {
+    ...actual,
+    resetPayerSelfSplit: vi.fn(actual.resetPayerSelfSplit),
+    rebuildPairAllocations: vi.fn(),
+  };
+});
 
 import type { Prisma } from '@/lib/generated/prisma/client';
 import {
@@ -14,6 +23,11 @@ import {
   settlementRepointPairs,
   type GhostIdentity,
 } from './claims';
+import { rebuildPairAllocations, resetPayerSelfSplit } from '@/lib/settlements';
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 const ghost = (over: Partial<GhostIdentity> = {}): GhostIdentity => ({
   id: 'g1',
@@ -275,11 +289,107 @@ describe('lockAndPlanClaimSelfShareNormalizations', () => {
   });
 });
 
+type MergeExpenseShape = {
+  id: string;
+  paidById: string;
+  splits: { userId: string }[];
+};
+
+type MergeSplitRow = {
+  id: string;
+  expenseId: string;
+  userId: string;
+  amount: string;
+  settledAmount: string;
+  settledAt: Date | null;
+};
+
+type MergeIdentity = { email: string | null; phone: string | null };
+
 /**
- * Minimal transaction double for `mergeGhostIntoUser`: every read outside the
- * membership branch is empty, so the merge exercises the collision path and
- * never reaches split/settlement work.
+ * Transaction double for `mergeGhostIntoUser`. Reads are keyed by the shape of
+ * the call the merge makes so the pre-merge and post-merge expense reads return
+ * different snapshots, exactly as the real ledger does around a payer change.
+ * `resetPayerSelfSplit` runs for real against this double while the pair rebuild
+ * is a spy, so ordering is observable without simulating allocation math.
  */
+function mergeTx(options: {
+  preMerge: MergeExpenseShape[];
+  postMerge?: MergeExpenseShape[];
+  ghostSplits?: MergeSplitRow[];
+  targetSplits?: MergeSplitRow[];
+  survivingSelfSplitId?: string | null;
+  settlements?: { id: string; fromUserId: string; toUserId: string }[];
+  ghostMemberships?: { id: string; groupId: string; role: string }[];
+  targetMemberships?: { id: string; groupId: string; role: string }[];
+  identities?: { ghost?: MergeIdentity; target?: MergeIdentity };
+}) {
+  const updateSplit = vi.fn().mockResolvedValue({});
+  const deleteSplit = vi.fn().mockResolvedValue({});
+  const deleteAllocations = vi.fn().mockResolvedValue({ count: 0 });
+  const updateSettlement = vi.fn().mockResolvedValue({});
+  const updateMembership = vi.fn().mockResolvedValue({});
+  const deleteMembership = vi.fn().mockResolvedValue({});
+  const deleteUser = vi.fn().mockResolvedValue({});
+  const updateUser = vi.fn().mockResolvedValue({});
+  let memberRead = 0;
+  let identityRead = 0;
+
+  const tx = {
+    expense: {
+      findMany: vi.fn(async (args: { where?: { id?: { in?: string[] } } }) =>
+        args.where?.id?.in ? (options.postMerge ?? []) : options.preMerge,
+      ),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+    },
+    expenseSplit: {
+      findMany: vi.fn(async (args: { where: { userId: string } }) =>
+        args.where.userId === 'ghost' ? (options.ghostSplits ?? []) : (options.targetSplits ?? []),
+      ),
+      findUnique: vi.fn(async () =>
+        options.survivingSelfSplitId ? { id: options.survivingSelfSplitId } : null,
+      ),
+      update: updateSplit,
+      deleteMany: deleteSplit,
+    },
+    groupMember: {
+      findMany: vi.fn(async () =>
+        memberRead++ === 0 ? (options.ghostMemberships ?? []) : (options.targetMemberships ?? []),
+      ),
+      update: updateMembership,
+      delete: deleteMembership,
+    },
+    contact: { findMany: vi.fn().mockResolvedValue([]) },
+    settlement: {
+      findMany: vi.fn(async () => options.settlements ?? []),
+      update: updateSettlement,
+    },
+    settlementAllocation: { deleteMany: deleteAllocations },
+    user: {
+      findUnique: vi.fn(async () =>
+        identityRead++ === 0
+          ? (options.identities?.ghost ?? { email: null, phone: null })
+          : (options.identities?.target ?? { email: null, phone: null }),
+      ),
+      delete: deleteUser,
+      update: updateUser,
+    },
+  } as unknown as Prisma.TransactionClient;
+
+  return {
+    tx,
+    updateSplit,
+    deleteSplit,
+    deleteAllocations,
+    updateSettlement,
+    updateMembership,
+    deleteMembership,
+    deleteUser,
+    updateUser,
+  };
+}
+
+/** Minimal double for the membership/identity tests: no expenses or splits. */
 function membershipTx(
   ghostMemberships: { id: string; groupId: string; role: string }[],
   targetMemberships: { id: string; groupId: string; role: string }[],
@@ -288,39 +398,12 @@ function membershipTx(
     target?: { email: string | null; phone: string | null };
   } = {},
 ) {
-  const updateMembership = vi.fn().mockResolvedValue({});
-  const deleteMembership = vi.fn().mockResolvedValue({});
-  const deleteUser = vi.fn().mockResolvedValue({});
-  const updateUser = vi.fn().mockResolvedValue({});
-  let memberRead = 0;
-  let identityRead = 0;
-  const tx = {
-    expense: { findMany: vi.fn().mockResolvedValue([]), updateMany: vi.fn() },
-    expenseSplit: { findMany: vi.fn().mockResolvedValue([]) },
-    groupMember: {
-      findMany: vi
-        .fn()
-        .mockImplementation(async () =>
-          memberRead++ === 0 ? ghostMemberships : targetMemberships,
-        ),
-      update: updateMembership,
-      delete: deleteMembership,
-    },
-    contact: { findMany: vi.fn().mockResolvedValue([]) },
-    settlement: { findMany: vi.fn().mockResolvedValue([]) },
-    settlementAllocation: { deleteMany: vi.fn() },
-    user: {
-      findUnique: vi.fn(async () =>
-        identityRead++ === 0
-          ? (identities.ghost ?? { email: null, phone: null })
-          : (identities.target ?? { email: null, phone: null }),
-      ),
-      delete: deleteUser,
-      update: updateUser,
-    },
-  } as unknown as Prisma.TransactionClient;
-
-  return { tx, updateMembership, deleteMembership, deleteUser, updateUser };
+  return mergeTx({
+    preMerge: [],
+    ghostMemberships,
+    targetMemberships,
+    identities,
+  });
 }
 
 describe('mergeGhostIntoUser membership roles', () => {
@@ -333,7 +416,7 @@ describe('mergeGhostIntoUser membership roles', () => {
       targetOnly('member'),
     );
 
-    await mergeGhostIntoUser(tx, 'ghost', 'target');
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
 
     expect(updateMembership).toHaveBeenCalledWith({
       where: { id: 'tm' },
@@ -351,7 +434,7 @@ describe('mergeGhostIntoUser membership roles', () => {
       targetOnly('owner'),
     );
 
-    await mergeGhostIntoUser(tx, 'ghost', 'target');
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
 
     expect(updateMembership).not.toHaveBeenCalled();
     expect(deleteMembership).toHaveBeenCalledWith({ where: { id: 'gm' } });
@@ -363,7 +446,7 @@ describe('mergeGhostIntoUser membership roles', () => {
       targetOnly('owner'),
     );
 
-    await mergeGhostIntoUser(tx, 'ghost', 'target');
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
 
     expect(updateMembership).not.toHaveBeenCalled();
     expect(deleteMembership).toHaveBeenCalledWith({ where: { id: 'gm' } });
@@ -377,7 +460,7 @@ describe('mergeGhostIntoUser identity transfer', () => {
       target: { email: null, phone: null },
     });
 
-    await mergeGhostIntoUser(tx, 'ghost', 'target');
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
 
     expect(updateUser).toHaveBeenCalledWith({
       where: { id: 'target' },
@@ -394,7 +477,7 @@ describe('mergeGhostIntoUser identity transfer', () => {
       target: { email: 'target@example.com', phone: null },
     });
 
-    await mergeGhostIntoUser(tx, 'ghost', 'target');
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
 
     expect(updateUser).not.toHaveBeenCalled();
   });
@@ -405,7 +488,7 @@ describe('mergeGhostIntoUser identity transfer', () => {
       target: { email: null, phone: null },
     });
 
-    await mergeGhostIntoUser(tx, 'ghost', 'target');
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
 
     expect(updateUser).toHaveBeenCalledWith({
       where: { id: 'target' },
@@ -419,7 +502,7 @@ describe('mergeGhostIntoUser identity transfer', () => {
       target: { email: null, phone: '+85293334444' },
     });
 
-    await mergeGhostIntoUser(tx, 'ghost', 'target');
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
 
     expect(updateUser).not.toHaveBeenCalled();
   });
@@ -430,11 +513,246 @@ describe('mergeGhostIntoUser identity transfer', () => {
       target: { email: null, phone: null },
     });
 
-    await mergeGhostIntoUser(tx, 'ghost', 'target');
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
 
     expect(updateUser).toHaveBeenCalledWith({
       where: { id: 'target' },
       data: { email: 'ghost@example.com', phone: '+85291112222' },
     });
+  });
+});
+
+describe('mergeGhostIntoUser self-share normalization', () => {
+  const ghostPaidShape: MergeExpenseShape = {
+    id: 'e1',
+    paidById: 'ghost',
+    splits: [{ userId: 'ghost' }, { userId: 'target' }],
+  };
+
+  it('preserves collided amounts, resets the surviving projection, then rebuilds', async () => {
+    const { tx, updateSplit, deleteSplit } = mergeTx({
+      preMerge: [ghostPaidShape],
+      postMerge: [{ id: 'e1', paidById: 'target', splits: [{ userId: 'target' }] }],
+      ghostSplits: [
+        {
+          id: 'gs1',
+          expenseId: 'e1',
+          userId: 'ghost',
+          amount: '40.00',
+          settledAmount: '0.00',
+          settledAt: null,
+        },
+      ],
+      targetSplits: [
+        {
+          id: 'ts1',
+          expenseId: 'e1',
+          userId: 'target',
+          amount: '60.00',
+          settledAmount: '0.00',
+          settledAt: null,
+        },
+      ],
+      survivingSelfSplitId: 'ts1',
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target', [{ expenseId: 'e1' }]);
+
+    // The collision sums the natural amount; it never replaces it with zero.
+    expect(updateSplit.mock.calls[0]).toEqual([
+      {
+        where: { id: 'ts1' },
+        data: {
+          amount: expect.objectContaining({}),
+          settledAmount: expect.objectContaining({}),
+          settledAt: null,
+        },
+      },
+    ]);
+    expect(String(updateSplit.mock.calls[0][0].data.amount)).toBe('100');
+    expect(deleteSplit).toHaveBeenCalledWith({ where: { id: { in: ['gs1'] } } });
+
+    // The reset clears only the projection on the surviving row.
+    const resetUpdate = updateSplit.mock.calls[1][0];
+    expect(resetUpdate.where).toEqual({ id: 'ts1' });
+    expect(String(resetUpdate.data.settledAmount)).toBe('0');
+    expect(resetUpdate.data).not.toHaveProperty('amount');
+
+    expect(vi.mocked(resetPayerSelfSplit).mock.invocationCallOrder[0]).toBeGreaterThan(
+      updateSplit.mock.invocationCallOrder[0],
+    );
+    expect(vi.mocked(resetPayerSelfSplit).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(rebuildPairAllocations).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('rebuilds the old pair when a ghost-paid target share becomes a self-share', async () => {
+    const { tx } = mergeTx({
+      preMerge: [ghostPaidShape],
+      postMerge: [{ id: 'e1', paidById: 'target', splits: [{ userId: 'target' }] }],
+      ghostSplits: [
+        {
+          id: 'gs1',
+          expenseId: 'e1',
+          userId: 'ghost',
+          amount: '0.00',
+          settledAmount: '0.00',
+          settledAt: null,
+        },
+      ],
+      targetSplits: [
+        {
+          id: 'ts1',
+          expenseId: 'e1',
+          userId: 'target',
+          amount: '100.00',
+          settledAmount: '0.00',
+          settledAt: null,
+        },
+      ],
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
+
+    // The (ghost, target) pair no longer exists after the merge, but it was the
+    // pair holding the debt before the payer changed.
+    expect(rebuildPairAllocations).toHaveBeenCalledWith(tx, 'ghost', 'target');
+  });
+
+  it('unions pre-merge, post-merge, and repointed-settlement pairs once each', async () => {
+    const { tx } = mergeTx({
+      preMerge: [
+        {
+          id: 'e1',
+          paidById: 'ghost',
+          splits: [{ userId: 'ghost' }, { userId: 'u2' }, { userId: 'target' }],
+        },
+      ],
+      postMerge: [
+        { id: 'e1', paidById: 'target', splits: [{ userId: 'target' }, { userId: 'u2' }] },
+      ],
+      ghostSplits: [
+        {
+          id: 'gs1',
+          expenseId: 'e1',
+          userId: 'ghost',
+          amount: '0.00',
+          settledAmount: '0.00',
+          settledAt: null,
+        },
+      ],
+      targetSplits: [
+        {
+          id: 'ts1',
+          expenseId: 'e1',
+          userId: 'target',
+          amount: '100.00',
+          settledAmount: '0.00',
+          settledAt: null,
+        },
+      ],
+      settlements: [{ id: 's1', fromUserId: 'ghost', toUserId: 'u3' }],
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
+
+    expect(vi.mocked(rebuildPairAllocations).mock.calls.map((call) => call.slice(1))).toEqual([
+      ['ghost', 'u2'],
+      ['ghost', 'target'],
+      ['target', 'u2'],
+      ['target', 'u3'],
+    ]);
+  });
+
+  it('does not reset a clean non-zero self-share when the plan is empty', async () => {
+    const { tx, updateSplit } = mergeTx({
+      preMerge: [{ id: 'e1', paidById: 'ghost', splits: [{ userId: 'ghost' }] }],
+      postMerge: [{ id: 'e1', paidById: 'target', splits: [{ userId: 'target' }] }],
+      ghostSplits: [
+        {
+          id: 'gs1',
+          expenseId: 'e1',
+          userId: 'ghost',
+          amount: '100.00',
+          settledAmount: '0.00',
+          settledAt: null,
+        },
+      ],
+      targetSplits: [],
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target', []);
+
+    expect(resetPayerSelfSplit).not.toHaveBeenCalled();
+    expect(updateSplit).toHaveBeenCalledTimes(1);
+    // Repointing keeps the natural amount: only ownership changes.
+    expect(updateSplit).toHaveBeenCalledWith({
+      where: { id: 'gs1' },
+      data: { userId: 'target' },
+    });
+    expect(updateSplit.mock.calls[0][0].data).not.toHaveProperty('amount');
+  });
+
+  it('resets each planned expense once', async () => {
+    const { tx } = mergeTx({
+      preMerge: [{ id: 'e1', paidById: 'ghost', splits: [{ userId: 'ghost' }] }],
+      postMerge: [{ id: 'e1', paidById: 'target', splits: [{ userId: 'target' }] }],
+      ghostSplits: [
+        {
+          id: 'gs1',
+          expenseId: 'e1',
+          userId: 'ghost',
+          amount: '100.00',
+          settledAmount: '25.00',
+          settledAt: null,
+        },
+      ],
+      targetSplits: [],
+      survivingSelfSplitId: 'gs1',
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target', [{ expenseId: 'e1' }, { expenseId: 'e1' }]);
+
+    expect(resetPayerSelfSplit).toHaveBeenCalledTimes(1);
+  });
+
+  it('soft-deletes a self-payment and clears its allocations from the self-share', async () => {
+    const { tx, deleteAllocations, updateSettlement } = mergeTx({
+      preMerge: [ghostPaidShape],
+      postMerge: [{ id: 'e1', paidById: 'target', splits: [{ userId: 'target' }] }],
+      ghostSplits: [
+        {
+          id: 'gs1',
+          expenseId: 'e1',
+          userId: 'ghost',
+          amount: '0.00',
+          settledAmount: '0.00',
+          settledAt: null,
+        },
+      ],
+      targetSplits: [
+        {
+          id: 'ts1',
+          expenseId: 'e1',
+          userId: 'target',
+          amount: '100.00',
+          settledAmount: '100.00',
+          settledAt: new Date(2026, 0, 2),
+        },
+      ],
+      survivingSelfSplitId: 'ts1',
+      settlements: [{ id: 's1', fromUserId: 'ghost', toUserId: 'target' }],
+    });
+
+    await mergeGhostIntoUser(tx, 'ghost', 'target', [{ expenseId: 'e1' }]);
+
+    expect(updateSettlement).toHaveBeenCalledWith({
+      where: { id: 's1' },
+      data: { deletedAt: expect.any(Date) },
+    });
+    expect(deleteAllocations).toHaveBeenCalledWith({ where: { settlementId: 's1' } });
+    // The reset released the surviving split's allocations as well, so none
+    // remain attached to the new self-share.
+    expect(deleteAllocations).toHaveBeenCalledWith({ where: { splitId: 'ts1' } });
   });
 });

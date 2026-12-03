@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * Action-level coverage for the claim self-share guard.
+ * Action-level coverage for the claim entry point.
  *
- * The transaction answers the overlap read the way Prisma would; the merge
- * itself is a spy because `mergeGhostIntoUser` has its own tests. This proves
- * the claim action refuses before any write and still merges when the shares
- * are harmless.
+ * The transaction answers the locked candidate read the way Prisma would, so the
+ * real self-share planner runs; only the merge is a spy because
+ * `mergeGhostIntoUser` has its own tests. This proves a clean non-zero
+ * self-share no longer refuses the claim and that a projection is normalized
+ * rather than rejected.
  */
 const fake = vi.hoisted(() => {
   const db = {
@@ -43,17 +44,13 @@ function fd(entries: Record<string, string>): FormData {
   return form;
 }
 
-function errorOf(result: unknown): string | undefined {
-  return (result as { error?: string }).error;
-}
-
 function makeTx(options: { expenses?: unknown[]; adders?: unknown[] } = {}) {
   const expenses = options.expenses ?? [];
   return {
     contact: { findMany: vi.fn().mockResolvedValue(options.adders ?? []) },
     userClaim: { update: vi.fn().mockResolvedValue({}) },
     expense: {
-      // The guard reads candidates (ids only) first, then the locked shape.
+      // The planner reads candidate ids first, then the locked shape.
       findMany: vi.fn(async (args: { select?: Record<string, unknown> }) => {
         if (args.select && Object.keys(args.select).length === 1 && args.select.id === true) {
           return expenses.map((expense) => ({ id: (expense as { id: string }).id }));
@@ -76,9 +73,6 @@ function useTransaction(tx: ReturnType<typeof makeTx>) {
 function sharedExpense(
   over: {
     id?: string;
-    note?: string | null;
-    amount?: string;
-    currency?: string;
     paidById?: string;
     ghostAmount?: string;
     ghostSettled?: string;
@@ -88,9 +82,9 @@ function sharedExpense(
 ) {
   return {
     id: over.id ?? 'expense-1',
-    note: over.note === undefined ? 'Dinner' : over.note,
-    amount: dec(over.amount ?? '100.00'),
-    currency: over.currency ?? 'HKD',
+    note: 'Dinner',
+    amount: dec('100.00'),
+    currency: 'HKD',
     paidById: over.paidById ?? GHOST,
     splits: [
       {
@@ -98,6 +92,7 @@ function sharedExpense(
         userId: GHOST,
         amount: dec(over.ghostAmount ?? '0.00'),
         settledAmount: dec(over.ghostSettled ?? '0.00'),
+        settledAt: null,
         allocations: [],
       },
       {
@@ -105,6 +100,7 @@ function sharedExpense(
         userId: VIEWER.id,
         amount: dec(over.targetAmount ?? '0.00'),
         settledAmount: dec(over.targetSettled ?? '0.00'),
+        settledAt: null,
         allocations: [],
       },
     ],
@@ -118,22 +114,34 @@ beforeEach(() => {
   fake.db.user.findUnique.mockResolvedValue({ name: 'Me' });
 });
 
-describe('claimGhost self-share guard', () => {
-  it('refuses when the ghost pays and the target holds a non-zero share', async () => {
+describe('claimGhost self-share normalization', () => {
+  it('accepts a clean non-zero self-share with an empty plan', async () => {
     const tx = useTransaction(makeTx({ expenses: [sharedExpense({ targetAmount: '100.00' })] }));
 
     const result = await claimGhost(undefined, fd({ claimId: CLAIM.id }));
-    const error = errorOf(result);
 
-    expect(error).toContain('the expense "Dinner"');
-    expect(error).toContain('change the payer or remove the duplicate participant');
-    expect(error).toContain('edit the expense first');
-    expect(tx.userClaim.update).not.toHaveBeenCalled();
-    expect(tx.notice.createMany).not.toHaveBeenCalled();
-    expect(mergeGhostIntoUser).not.toHaveBeenCalled();
+    expect(result).toEqual({});
+    expect(tx.userClaim.update).toHaveBeenCalledWith({
+      where: { id: CLAIM.id },
+      data: { status: 'claimed', resolvedAt: expect.any(Date) },
+    });
+    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, GHOST, VIEWER.id, []);
   });
 
-  it('refuses when the target pays and the ghost holds a settled share', async () => {
+  it('accepts a clean non-zero self-share when the target pays', async () => {
+    const tx = useTransaction(
+      makeTx({
+        expenses: [sharedExpense({ paidById: VIEWER.id, ghostAmount: '100.00' })],
+      }),
+    );
+
+    const result = await claimGhost(undefined, fd({ claimId: CLAIM.id }));
+
+    expect(result).toEqual({});
+    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, GHOST, VIEWER.id, []);
+  });
+
+  it('passes a projected self-share to the merge as a normalization plan', async () => {
     const tx = useTransaction(
       makeTx({
         expenses: [
@@ -148,12 +156,13 @@ describe('claimGhost self-share guard', () => {
 
     const result = await claimGhost(undefined, fd({ claimId: CLAIM.id }));
 
-    expect(errorOf(result)).toContain('the expense "Dinner"');
-    expect(tx.userClaim.update).not.toHaveBeenCalled();
-    expect(mergeGhostIntoUser).not.toHaveBeenCalled();
+    expect(result).toEqual({});
+    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, GHOST, VIEWER.id, [
+      { expenseId: 'expense-1' },
+    ]);
   });
 
-  it('reads both overlap shapes through the transaction client', async () => {
+  it('loads ghost-paid expenses through the normalization scope', async () => {
     const tx = useTransaction(makeTx());
 
     await claimGhost(undefined, fd({ claimId: CLAIM.id }));
@@ -162,16 +171,13 @@ describe('claimGhost self-share guard', () => {
     for (const [args] of tx.expense.findMany.mock.calls as [{ where: Record<string, unknown> }][]) {
       expect(args.where).toMatchObject({
         deletedAt: null,
-        OR: [
-          { paidById: GHOST, splits: { some: { userId: VIEWER.id } } },
-          { paidById: VIEWER.id, splits: { some: { userId: GHOST } } },
-        ],
+        OR: [{ paidById: GHOST }, { paidById: VIEWER.id, splits: { some: { userId: GHOST } } }],
       });
     }
     expect(fake.db.$transaction).toHaveBeenCalledWith(expect.any(Function), { timeout: 20_000 });
   });
 
-  it('locks candidate expenses in id order before the conflict read and merge', async () => {
+  it('locks candidate expenses in id order before planning and merging', async () => {
     const tx = useTransaction(
       makeTx({
         expenses: [sharedExpense({ id: 'expense-b' }), sharedExpense({ id: 'expense-a' })],
@@ -187,29 +193,6 @@ describe('claimGhost self-share guard', () => {
     expect(tx.$queryRaw.mock.invocationCallOrder.at(-1)).toBeLessThan(
       vi.mocked(mergeGhostIntoUser).mock.invocationCallOrder[0],
     );
-  });
-
-  it('still merges a harmless 0.00/0.00 self-share', async () => {
-    const tx = useTransaction(makeTx({ expenses: [sharedExpense()] }));
-
-    const result = await claimGhost(undefined, fd({ claimId: CLAIM.id }));
-
-    expect(result).toEqual({});
-    expect(tx.userClaim.update).toHaveBeenCalledWith({
-      where: { id: CLAIM.id },
-      data: { status: 'claimed', resolvedAt: expect.any(Date) },
-    });
-    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, GHOST, VIEWER.id);
-  });
-
-  it('still merges when the expenses do not overlap', async () => {
-    const tx = useTransaction(makeTx({ expenses: [] }));
-
-    const result = await claimGhost(undefined, fd({ claimId: CLAIM.id }));
-
-    expect(result).toEqual({});
-    expect(tx.userClaim.update).toHaveBeenCalled();
-    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, GHOST, VIEWER.id);
   });
 
   it('creates the adder notice only after a clean merge', async () => {
@@ -229,5 +212,15 @@ describe('claimGhost self-share guard', () => {
         },
       ],
     });
+  });
+
+  it('still merges when the expenses do not overlap', async () => {
+    const tx = useTransaction(makeTx({ expenses: [] }));
+
+    const result = await claimGhost(undefined, fd({ claimId: CLAIM.id }));
+
+    expect(result).toEqual({});
+    expect(tx.userClaim.update).toHaveBeenCalled();
+    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, GHOST, VIEWER.id, []);
   });
 });

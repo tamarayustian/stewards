@@ -1,5 +1,5 @@
 import db from '@/lib/db';
-import { lockAndFindClaimMergeConflicts, mergeGhostIntoUser } from '@/lib/claims';
+import { lockAndPlanClaimSelfShareNormalizations, mergeGhostIntoUser } from '@/lib/claims';
 import { CURRENCIES } from '@/lib/currencies';
 
 type AuthUser = {
@@ -57,19 +57,13 @@ export async function ensureUserRow(user: AuthUser) {
             update: {},
           });
 
-          // Auth must never fail because the ledger needs a human decision. If
-          // the merge would create a payer self-share, leave the ghost in place
-          // and make sure a pending claim exists so /auth/claim can explain it.
-          const conflicts = await lockAndFindClaimMergeConflicts(tx, contact.id, id);
-          if (conflicts.length > 0) {
-            await tx.userClaim.createMany({
-              data: [{ userId: id, ghostId: contact.id }],
-              skipDuplicates: true,
-            });
-            return false;
-          }
-
-          await mergeGhostIntoUser(tx, contact.id, id);
+          // Lock the candidate expenses, then plan any projection resets against
+          // the locked rows. A clean non-zero self-share is valid natural data
+          // and merges as-is; only settled money is normalized, preserving the
+          // amount. A real transaction failure still propagates so auth fails
+          // loudly instead of silently splitting the person across two rows.
+          const normalizations = await lockAndPlanClaimSelfShareNormalizations(tx, contact.id, id);
+          await mergeGhostIntoUser(tx, contact.id, id, normalizations);
           await tx.user.update({ where: { id }, data: { email } });
           return true;
         },

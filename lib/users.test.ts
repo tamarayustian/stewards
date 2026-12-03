@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 /**
  * Auto-merge coverage for `ensureUserRow`.
  *
- * The real conflict guard and lock run against a transaction double; only the
- * merge itself is a spy. A conflict must leave auth usable and the ghost in
- * place, while a safe email match still merges.
+ * The real self-share planner and lock run against a transaction double; only
+ * the merge itself is a spy. A clean non-zero self-share must merge without a
+ * pending claim, and a projected self-share is normalized rather than parked for
+ * the claim page. A real transaction failure stays fatal so auth sees it.
  */
 const fake = vi.hoisted(() => {
   const db = {
@@ -35,7 +36,9 @@ function sharedExpense(
     id?: string;
     paidById?: string;
     ghostAmount?: string;
+    ghostSettled?: string;
     targetAmount?: string;
+    targetSettled?: string;
   } = {},
 ) {
   return {
@@ -49,14 +52,16 @@ function sharedExpense(
         id: 'split-ghost',
         userId: 'ghost-1',
         amount: over.ghostAmount ?? '0.00',
-        settledAmount: '0.00',
+        settledAmount: over.ghostSettled ?? '0.00',
+        settledAt: null,
         allocations: [],
       },
       {
         id: 'split-target',
         userId: 'user-1',
         amount: over.targetAmount ?? '0.00',
-        settledAmount: '0.00',
+        settledAmount: over.targetSettled ?? '0.00',
+        settledAt: null,
         allocations: [],
       },
     ],
@@ -94,14 +99,14 @@ beforeEach(() => {
   fake.db.user.findUnique.mockResolvedValue({ id: 'ghost-1', email: USER.email });
 });
 
-describe('ensureUserRow auto-merge guard', () => {
-  it('merges an email-matched ghost when the shares are harmless', async () => {
-    const tx = useTransaction(makeTx([sharedExpense()]));
+describe('ensureUserRow auto-merge normalization', () => {
+  it('merges a clean non-zero self-share without a pending claim', async () => {
+    const tx = useTransaction(makeTx([sharedExpense({ targetAmount: '100.00' })]));
 
     const result = await ensureUserRow(USER);
 
     expect(result).toEqual({ merged: true, email: USER.email });
-    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, 'ghost-1', USER.id);
+    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, 'ghost-1', USER.id, []);
     expect(tx.user.update).toHaveBeenCalledWith({
       where: { id: USER.id },
       data: { email: USER.email },
@@ -109,28 +114,40 @@ describe('ensureUserRow auto-merge guard', () => {
     expect(tx.userClaim.createMany).not.toHaveBeenCalled();
   });
 
-  it('skips the merge and leaves a pending claim when a self-share would result', async () => {
+  it('merges a clean non-zero self-share in the other direction', async () => {
+    const tx = useTransaction(
+      makeTx([sharedExpense({ paidById: USER.id, ghostAmount: '100.00' })]),
+    );
+
+    const result = await ensureUserRow(USER);
+
+    expect(result).toEqual({ merged: true, email: USER.email });
+    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, 'ghost-1', USER.id, []);
+    expect(tx.userClaim.createMany).not.toHaveBeenCalled();
+  });
+
+  it('passes a projected self-share as a normalization plan, not a pending claim', async () => {
     const tx = useTransaction(
       makeTx([
         sharedExpense({
           paidById: USER.id,
           ghostAmount: '100.00',
+          ghostSettled: '100.00',
         }),
       ]),
     );
 
     const result = await ensureUserRow(USER);
 
-    expect(result).toEqual({ merged: false, email: USER.email });
-    expect(mergeGhostIntoUser).not.toHaveBeenCalled();
-    expect(tx.user.update).not.toHaveBeenCalled();
-    expect(tx.userClaim.createMany).toHaveBeenCalledWith({
-      data: [{ userId: USER.id, ghostId: 'ghost-1' }],
-      skipDuplicates: true,
-    });
+    expect(result).toEqual({ merged: true, email: USER.email });
+    expect(mergeGhostIntoUser).toHaveBeenCalledWith(tx, 'ghost-1', USER.id, [
+      { expenseId: 'expense-1' },
+    ]);
+    expect(tx.user.update).toHaveBeenCalled();
+    expect(tx.userClaim.createMany).not.toHaveBeenCalled();
   });
 
-  it('locks the candidate expenses before the conflict read', async () => {
+  it('locks the candidate expenses before planning and merging', async () => {
     const tx = useTransaction(makeTx([sharedExpense()]));
 
     await ensureUserRow(USER);
@@ -142,5 +159,13 @@ describe('ensureUserRow auto-merge guard', () => {
     expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(mergeGhostIntoUser).mock.invocationCallOrder[0],
     );
+  });
+
+  it('lets a real transaction failure stay fatal', async () => {
+    const tx = useTransaction(makeTx());
+    vi.mocked(mergeGhostIntoUser).mockRejectedValueOnce(new Error('merge failed'));
+
+    await expect(ensureUserRow(USER)).rejects.toThrow('merge failed');
+    expect(tx.user.update).not.toHaveBeenCalled();
   });
 });

@@ -1,15 +1,13 @@
 import db from '@/lib/db';
 import {
-  findClaimMergeConflicts,
   findClaimSelfShareNormalizations,
-  type ClaimMergeConflict,
   type ClaimSelfShareNormalization,
 } from '@/lib/claim-merge';
 import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { mergeGroupRoles, toGroupRole } from '@/lib/group-roles';
 import { affectedPairsForExpenses, mergeAffectedPairs } from '@/lib/settlement-pairs';
-import { rebuildPairAllocations, toCents } from '@/lib/settlements';
+import { rebuildPairAllocations, resetPayerSelfSplit, toCents } from '@/lib/settlements';
 
 export interface GhostIdentity {
   id: string;
@@ -149,32 +147,14 @@ function fromCents(cents: number): Prisma.Decimal {
 }
 
 /**
- * The active expenses a ghost merge could turn into a payer self-share.
- *
- * Both overlap shapes are candidates: the ghost pays and the target already
- * holds a share, or the target pays and the ghost's share is about to move.
- * Soft-deleted expenses and expenses in a soft-deleted group are outside the
- * active ledger and are never rebuilt, so they cannot strand a projection.
- */
-function claimOverlapWhere(ghostId: string, targetUserId: string): Prisma.ExpenseWhereInput {
-  return {
-    deletedAt: null,
-    OR: [
-      { paidById: ghostId, splits: { some: { userId: targetUserId } } },
-      { paidById: targetUserId, splits: { some: { userId: ghostId } } },
-    ],
-    AND: [{ OR: [{ groupId: null }, { group: { deletedAt: null } }] }],
-  };
-}
-
-/**
  * The active expenses a merge can turn into, or merge into, a target self-share.
  *
  * Ghost-paid expenses qualify without a target split: the ghost's own row is
  * repointed to the target, so it becomes the payer's self-share on its own.
  * Target-paid expenses only qualify through a ghost split, which merges into the
- * target's existing own row. The group/soft-delete guard matches the legacy
- * overlap discovery because rows outside the active ledger are never rebuilt.
+ * target's existing own row. The group/soft-delete guard matches the merge's
+ * affected-expense discovery because rows outside the active ledger are never
+ * rebuilt.
  */
 function claimNormalizationWhere(ghostId: string, targetUserId: string): Prisma.ExpenseWhereInput {
   return {
@@ -191,8 +171,8 @@ function claimNormalizationWhere(ghostId: string, targetUserId: string): Prisma.
  * interleaving lock order. A new expense that matches `where` and arrives
  * between the candidate read and the locked re-read is picked up by that
  * re-read, but it was never locked, so this is not full serialization — see the
- * residual documented in AGENTS.md. Callers decide what a late row means: the
- * legacy guard aborts, the planner classifies it without a lock.
+ * residual documented in AGENTS.md. The planner classifies any late row without
+ * a lock.
  */
 async function lockClaimExpenses(
   tx: Prisma.TransactionClient,
@@ -233,24 +213,6 @@ async function lockClaimExpenses(
 }
 
 /**
- * Locked conflicts for the legacy claim guard, until Task 6 removes it. Any
- * late-arriving conflict discovered by the locked re-read aborts the claim.
- */
-export async function lockAndFindClaimMergeConflicts(
-  tx: Prisma.TransactionClient,
-  ghostId: string,
-  targetUserId: string,
-): Promise<ClaimMergeConflict[]> {
-  const expenses = await lockClaimExpenses(
-    tx,
-    claimOverlapWhere(ghostId, targetUserId),
-    ghostId,
-    targetUserId,
-  );
-  return findClaimMergeConflicts({ ghostId, targetUserId, expenses });
-}
-
-/**
  * Plan the projection resets a merge needs, against the locked expense rows.
  *
  * The plan names only expenses whose merged self-share carries settled money;
@@ -274,15 +236,24 @@ export async function mergeGhostIntoUser(
   tx: Prisma.TransactionClient,
   ghostId: string,
   targetUserId: string,
+  normalizations: readonly ClaimSelfShareNormalization[],
 ): Promise<void> {
   // Every expense the ghost touches can change a pair's ledger position: its
-  // payer becomes the target, or its split moves to the target. Remember them
-  // before the merge, then rebuild their pairs once the ghost is gone.
-  const ghostPaidExpenses = await tx.expense.findMany({
-    where: { paidById: ghostId },
-    select: { id: true },
+  // payer becomes the target, or its split moves to the target. Capture the
+  // pre-merge shapes before any mutation: some pairs disappear entirely (a
+  // ghost-paid expense where the target holds the only remaining share) and must
+  // still be rebuilt or they keep a phantom debt.
+  const preMergeExpenses = await tx.expense.findMany({
+    where: {
+      OR: [{ paidById: ghostId }, { splits: { some: { userId: ghostId } } }],
+    },
+    select: {
+      id: true,
+      paidById: true,
+      splits: { select: { userId: true } },
+    },
   });
-  const affectedExpenseIds = new Set(ghostPaidExpenses.map((expense) => expense.id));
+  const affectedExpenseIds = new Set(preMergeExpenses.map((expense) => expense.id));
 
   await tx.expense.updateMany({
     where: { paidById: ghostId },
@@ -357,6 +328,17 @@ export async function mergeGhostIntoUser(
       });
       await tx.expenseSplit.deleteMany({ where: { id: { in: doomedSplitIds } } });
     }
+  }
+
+  // A merge can leave the target holding a payer self-share. Only its settled
+  // projection and allocations are invalid — the natural amount stays. Reset
+  // after the split collision/repoint (so the surviving row is the one cleared)
+  // and before the pair rebuilds, which never match a payer self-share.
+  const normalizationExpenseIds = [
+    ...new Set(normalizations.map((normalization) => normalization.expenseId)),
+  ];
+  for (const expenseId of normalizationExpenseIds) {
+    await resetPayerSelfSplit(tx, expenseId, targetUserId);
   }
 
   const ghostMemberships = await tx.groupMember.findMany({
@@ -489,14 +471,16 @@ export async function mergeGhostIntoUser(
 
   // Rebuild every pair whose shape this merge changed, in the same transaction:
   // the settled-amount projection and its allocations must never lag the merge.
-  // Repointed payments contribute their new pair even when the ghost shared no
-  // expense with that counterparty — otherwise pure credit never gets applied.
-  const touchedExpenses = await tx.expense.findMany({
+  // The union covers the pre-merge pairs (including ones the merge removed), the
+  // post-merge pairs, and the new counterparties repointed payments landed on —
+  // otherwise pure credit never gets applied.
+  const postMergeExpenses = await tx.expense.findMany({
     where: { id: { in: [...affectedExpenseIds] } },
     select: { paidById: true, splits: { select: { userId: true } } },
   });
   const pairs = mergeAffectedPairs(
-    affectedPairsForExpenses(touchedExpenses),
+    affectedPairsForExpenses(preMergeExpenses),
+    affectedPairsForExpenses(postMergeExpenses),
     settlementRepointPairs(settlementDecisions),
   );
   for (const [userAId, userBId] of pairs) {
