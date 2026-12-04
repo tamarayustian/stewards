@@ -177,9 +177,11 @@ export function buildWhatsAppDraft(
     return `${formatDay(item.date)} · ${item.note ?? 'Expense'} · ${original} ≈ ${converted} (rate ${formatRate(rate)})`;
   });
   return [
-    `${name} — you owe me ${formatMoney(total, viewerCurrency)} across ${count} ${count === 1 ? 'expense' : 'expenses'}`,
+    `Hi ${name}! Here's a quick recap of the expenses we've split — ${formatMoney(total, viewerCurrency)} across ${count} ${count === 1 ? 'expense' : 'expenses'}:`,
     ...lines,
-    `Settle up in Stewards: ${origin}/people`,
+    '',
+    `You can settle whenever you're ready: ${origin}/people`,
+    'Thanks!',
   ].join('\n');
 }
 

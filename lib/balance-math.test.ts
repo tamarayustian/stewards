@@ -140,10 +140,14 @@ describe('buildWhatsAppDraft', () => {
   it('itemizes only what they owe me and omits what I owe them', () => {
     const draft = buildWhatsAppDraft('Tamara', items, 'http://localhost:3000');
     const lines = draft.split('\n');
-    expect(lines[0]).toBe('Tamara — you owe me HK$100.00 across 1 expense');
+    expect(lines[0]).toBe(
+      "Hi Tamara! Here's a quick recap of the expenses we've split — HK$100.00 across 1 expense:",
+    );
     expect(lines[1]).toContain('Dinner');
-    expect(lines[2]).toBe('Settle up in Stewards: http://localhost:3000/people');
+    expect(lines[3]).toBe("You can settle whenever you're ready: http://localhost:3000/people");
+    expect(lines[4]).toBe('Thanks!');
     expect(draft).not.toContain('60.00');
+    expect(draft).not.toContain('you owe me');
   });
 
   it('pluralizes across expenses', () => {
@@ -164,8 +168,10 @@ describe('buildWhatsAppDraft', () => {
     ];
     const draft = buildWhatsAppDraft('Tamara', both, 'https://stewards.app');
     const lines = draft.split('\n');
-    expect(lines[0]).toBe('Tamara — you owe me HK$150.00 across 2 expenses');
-    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe(
+      "Hi Tamara! Here's a quick recap of the expenses we've split — HK$150.00 across 2 expenses:",
+    );
+    expect(lines).toHaveLength(6);
   });
 
   it('formats the date-only draft date in UTC', () => {
