@@ -70,7 +70,7 @@ export default async function GroupsPage() {
             <div className="grid w-full gap-6 sm:grid-cols-2 min-[980px]:max-w-[620px]">
               <PeopleForm />
               <div>
-                <p className="eyebrow">Invite by link</p>
+                <p className="eyebrow">Invite to join</p>
                 <div className="mt-3">
                   <InviteFriend bare />
                 </div>

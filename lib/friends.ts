@@ -19,6 +19,24 @@ export function buildInviteUrl(name: string, email: string, base: string): URL {
   return url;
 }
 
+const INVITE_SUBJECT = 'Join me on Stewards';
+
+export function buildInviteMessage(inviteUrl: string): string {
+  return `Join me on Stewards so we can split expenses: ${inviteUrl}`;
+}
+
+export function buildInviteMailto(email: string, inviteUrl: string): string {
+  const query = `subject=${encodeURIComponent(INVITE_SUBJECT)}&body=${encodeURIComponent(
+    buildInviteMessage(inviteUrl),
+  )}`;
+  return `mailto:${email.trim()}?${query}`;
+}
+
+export function buildWhatsAppInvite(phone: string, inviteUrl: string): string {
+  const digits = phone.replace(/\D/g, '');
+  return `https://wa.me/${digits}?text=${encodeURIComponent(buildInviteMessage(inviteUrl))}`;
+}
+
 export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);

@@ -17,7 +17,7 @@ export function PeopleForm() {
     <form onSubmit={handleSubmit}>
       <h2 className="font-heading text-[17px] font-bold tracking-[-0.03em]">Add a person</h2>
       <p className="mt-1 text-[11px] text-ink-muted">
-        Name is enough. Email or phone finds them later.
+        They don&apos;t need an account. Add them and split right away.
       </p>
       <div className="mt-4 space-y-2">
         <Input

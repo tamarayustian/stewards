@@ -114,7 +114,7 @@ export default async function SettingsPage() {
             id="invite"
             number="05"
             title="Invite a friend"
-            description="Copy a sign-up link with a friend's details pre-filled."
+            description="Send a sign-up link by copy, email, or WhatsApp."
           >
             <InviteFriend bare />
           </SettingsBlock>
