@@ -11,7 +11,7 @@ import { PageHead } from '@/components/page-head';
 import { PillTabs } from '@/components/pill-tabs';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
-import { getPairOverview, loadPairCredits } from '@/lib/balances';
+import { getCreditOnlyPairs, getPairOverview, loadPairCredits } from '@/lib/balances';
 import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
 import { getActivityPage, getBalances, hasAnyActivity } from '@/lib/expenses';
@@ -186,9 +186,11 @@ export default async function ActivityPage({
     getPairOverview(user.id),
     loadPairCredits(user.id),
   ]);
-  const credits = groupPairCredits(summarizePairCredits(user.id, creditRows));
+  const creditSummary = summarizePairCredits(user.id, creditRows);
+  const credits = groupPairCredits(creditSummary);
+  const settledPairs = await getCreditOnlyPairs(pairs, creditSummary);
 
-  const rows = pairs.map((pair) => ({
+  const rows = [...pairs, ...settledPairs].map((pair) => ({
     pair,
     detail: details.get(pair.counterparty.id) ?? null,
   }));

@@ -14,7 +14,7 @@ import { SettleUpCard } from '@/components/settle-up-card';
 import { TabHolders } from '@/components/tab-holders';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
-import { getPairBalances, loadPairCredits } from '@/lib/balances';
+import { getCreditOnlyPairs, getPairBalances, loadPairCredits } from '@/lib/balances';
 import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
 import { formatMonthYear } from '@/lib/dates';
@@ -55,7 +55,9 @@ export default async function DashboardPage({
     ]);
 
   const userCurrency = (profile?.currency ?? 'HKD') as Currency;
-  const credits = groupPairCredits(summarizePairCredits(user.id, creditRows));
+  const creditSummary = summarizePairCredits(user.id, creditRows);
+  const credits = groupPairCredits(creditSummary);
+  const settledPairs = await getCreditOnlyPairs(pairs, creditSummary);
   const net = balances.youAreOwed.minus(balances.youOwe);
   const allSquare = balances.youOwe.isZero() && balances.youAreOwed.isZero();
   const month = formatMonthYear(new Date());
@@ -146,9 +148,17 @@ export default async function DashboardPage({
               />
             </div>
 
-            {(pairs.length > 0 || balances.youOwe.gt(0) || balances.youAreOwed.gt(0)) && (
+            {(pairs.length > 0 ||
+              settledPairs.length > 0 ||
+              balances.youOwe.gt(0) ||
+              balances.youAreOwed.gt(0)) && (
               <aside className="flex flex-col gap-6">
-                <TabHolders pairs={pairs} currency={userCurrency} credits={credits} />
+                <TabHolders
+                  pairs={pairs}
+                  settledPairs={settledPairs}
+                  currency={userCurrency}
+                  credits={credits}
+                />
                 {balances.youOwe.gt(0) && (
                   <SettleUpCard
                     youOwe={formatMoney(balances.youOwe, userCurrency)}

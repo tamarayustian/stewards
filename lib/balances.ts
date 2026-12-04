@@ -171,6 +171,41 @@ export async function getPairBalances(userId: string): Promise<PairSummary[]> {
   return summarize(owedToMeRows, iOweRows);
 }
 
+// Credit can outlive the last open share: a settled expense is edited down or
+// removed, or a settled group is deleted, and the payment keeps an unapplied
+// remainder. Those pairs have a zero net, so the balance query drops them.
+// Rebuild a zero-net summary from the credit counterparties (excluding anyone
+// already listed) so the UI can keep the settled account visible.
+export async function getCreditOnlyPairs(
+  pairs: PairSummary[],
+  credits: PairCredit[],
+): Promise<PairSummary[]> {
+  const listed = new Set(pairs.map((pair) => pair.counterparty.id));
+  const ids = [...new Set(credits.map((credit) => credit.counterpartyId))].filter(
+    (id) => !listed.has(id),
+  );
+  if (ids.length === 0) return [];
+
+  const users = await db.user.findMany({
+    where: { id: { in: ids }, deletedAt: null },
+    select: { id: true, name: true, phone: true, isRegistered: true },
+  });
+
+  return users
+    .map((counterparty) => {
+      const zero = new Prisma.Decimal(0);
+      return {
+        counterparty,
+        amountOwedToMe: zero,
+        amountIOwe: zero,
+        net: zero,
+        unsettledCount: 0,
+        iOweCount: 0,
+      };
+    })
+    .sort((a, b) => a.counterparty.name.localeCompare(b.counterparty.name));
+}
+
 function remindersFor(userId: string) {
   return db.reminder.findMany({
     where: { toId: userId },

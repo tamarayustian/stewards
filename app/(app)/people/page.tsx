@@ -9,6 +9,7 @@ import { GroupForm } from '@/components/group-form';
 import { InviteFriend } from '@/components/invite-friend';
 import { Money } from '@/components/money';
 import { PageHead } from '@/components/page-head';
+import { PairCreditLines } from '@/components/pair-credit-lines';
 import { PeopleForm } from '@/components/people-form';
 import { PersonAvatar } from '@/components/person-avatar';
 import { RemindersInbox } from '@/components/reminders-inbox';
@@ -16,9 +17,11 @@ import { SectionLine } from '@/components/section-line';
 import { StatePill } from '@/components/state-pill';
 import { Button } from '@/components/ui/button';
 import { getCurrentUser } from '@/lib/auth';
-import { getPairOverview } from '@/lib/balances';
+import { getPairOverview, loadPairCredits } from '@/lib/balances';
 import { formatMonthYear } from '@/lib/dates';
 import { getBalances, listContacts, listGroups } from '@/lib/expenses';
+import { summarizePairCredits } from '@/lib/outstanding';
+import { groupPairCredits } from '@/lib/pair-credits';
 import db from '@/lib/db';
 
 export default async function GroupsPage() {
@@ -28,16 +31,18 @@ export default async function GroupsPage() {
     redirect('/login');
   }
 
-  const [groups, contacts, balances, profile, pairOverview] = await Promise.all([
+  const [groups, contacts, balances, profile, pairOverview, creditRows] = await Promise.all([
     listGroups(user.id),
     listContacts(user.id),
     getBalances(user.id),
     db.user.findUnique({ where: { id: user.id }, select: { currency: true } }),
     getPairOverview(user.id),
+    loadPairCredits(user.id),
   ]);
 
   const currency = profile?.currency ?? 'HKD';
   const pairById = new Map(pairOverview.pairs.map((pair) => [pair.counterparty.id, pair]));
+  const credits = groupPairCredits(summarizePairCredits(user.id, creditRows));
 
   if (groups.length === 0 && contacts.length === 0) {
     return (
@@ -215,6 +220,7 @@ export default async function GroupsPage() {
                 {contacts.map((contact) => {
                   const pair = pairById.get(contact.id);
                   const balance = pair && !pair.net.isZero() ? pair.net : null;
+                  const contactCredits = credits[contact.id] ?? [];
 
                   return (
                     <div
@@ -228,6 +234,7 @@ export default async function GroupsPage() {
                           <p className="truncate text-[10.5px] text-ink-muted">
                             {contact.isRegistered ? contact.email : 'No account yet'}
                           </p>
+                          <PairCreditLines credits={contactCredits} />
                         </div>
                       </div>
                       <span className="hidden text-[10.5px] text-ink-muted sm:block">
@@ -250,7 +257,7 @@ export default async function GroupsPage() {
                         )}
                       </div>
                       <div className="col-start-2 row-start-1 flex shrink-0 items-center gap-3 sm:col-start-auto sm:row-start-auto">
-                        {balance && (
+                        {(balance || contactCredits.length > 0) && (
                           <Link
                             href={`/people/${contact.id}`}
                             aria-label={`Open ${contact.name}'s balance`}

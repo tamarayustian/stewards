@@ -31,7 +31,7 @@ export function BalanceList({
         {rows.length === 0 ? (
           <div className="border-y border-line px-4 py-10 text-center">
             <p className="eyebrow">Nothing here</p>
-            <p className="mt-2 text-[13px] text-ink-muted">No outstanding balances yet.</p>
+            <p className="mt-2 text-[13px] text-ink-muted">No balances or credits yet.</p>
           </div>
         ) : (
           <>
@@ -64,31 +64,38 @@ export function BalanceList({
                       </div>
                     </div>
                     <div>
-                      <StatePill tone={pair.net.gt(0) ? 'open' : 'part'}>
-                        {pair.net.gt(0) ? 'Owes you' : 'You owe'}
+                      <StatePill
+                        tone={pair.net.isZero() ? 'settled' : pair.net.gt(0) ? 'open' : 'part'}
+                      >
+                        {pair.net.isZero() ? 'Settled' : pair.net.gt(0) ? 'Owes you' : 'You owe'}
                       </StatePill>
                     </div>
                     <div className="lg:text-right">
-                      <Money
-                        amount={pair.net.abs()}
-                        currency={userCurrency}
-                        className="text-[14.5px] text-ink"
-                      />
+                      {pair.net.isZero() ? (
+                        <span className="text-[13px] text-ink-muted">—</span>
+                      ) : (
+                        <Money
+                          amount={pair.net.abs()}
+                          currency={userCurrency}
+                          className="text-[14.5px] text-ink"
+                        />
+                      )}
                     </div>
                     <div className="flex flex-col items-start gap-1.5 lg:items-end">
-                      <CounterpartyActions
-                        hasOwedToMe={pair.amountOwedToMe.gt(0) && !!detail}
-                        counterparty={pair.counterparty}
-                        items={detail?.items ?? []}
-                        viewerCurrency={userCurrency}
-                      >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <CounterpartyActions
+                          hasOwedToMe={pair.amountOwedToMe.gt(0) && !!detail}
+                          counterparty={pair.counterparty}
+                          items={detail?.items ?? []}
+                          viewerCurrency={userCurrency}
+                        />
                         <Link
                           href={`/people/${counterparty.id}`}
                           className="text-[10px] font-medium uppercase tracking-[0.12em] text-cobalt underline underline-offset-4"
                         >
                           Details
                         </Link>
-                      </CounterpartyActions>
+                      </div>
                     </div>
                   </li>
                 );

@@ -13,14 +13,16 @@ import { type PairCreditGroups } from '@/lib/pair-credits';
 // and on `/people` — nothing here writes.
 export function TabHolders({
   pairs,
+  settledPairs,
   currency,
   credits,
 }: {
   pairs: PairSummary[];
+  settledPairs: PairSummary[];
   currency: Currency;
   credits: PairCreditGroups;
 }) {
-  if (pairs.length === 0) return null;
+  if (pairs.length === 0 && settledPairs.length === 0) return null;
 
   const rows = pairs.map((pair) => ({
     id: pair.counterparty.id,
@@ -30,10 +32,16 @@ export function TabHolders({
     credits: credits[pair.counterparty.id] ?? [],
   }));
 
+  const settledRows = settledPairs.map((pair) => ({
+    id: pair.counterparty.id,
+    name: pair.counterparty.name,
+    credits: credits[pair.counterparty.id] ?? [],
+  }));
+
   return (
     <SectionLine
       title="Who holds the tab"
-      meta="Open balances only"
+      meta="Open balances & credit"
       action={
         <Link
           href="/people"
@@ -43,41 +51,72 @@ export function TabHolders({
         </Link>
       }
     >
-      <ul className="border-t border-line">
-        {rows.map((row) => (
-          <li key={row.id} className="flex items-center gap-2.5 border-b border-line py-2.5">
-            <PersonAvatar name={row.name} size="sm" />
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[14px] font-medium text-ink">{row.name}</p>
-              <p className="text-[10.5px] text-ink-muted">{row.theyOwe ? 'owes you' : 'you owe'}</p>
-              <PairCreditLines credits={row.credits} />
-            </div>
-            <Money
-              amount={row.amount}
-              currency={currency}
-              className="shrink-0 text-[14px] text-ink"
-            />
-          </li>
-        ))}
-      </ul>
-
-      <div className="mt-4">
-        <p className="eyebrow text-cobalt">Settlement moves</p>
-        <ul className="mt-2 space-y-1.5">
+      {rows.length > 0 && (
+        <ul className="border-t border-line">
           {rows.map((row) => (
-            <li key={row.id} className="flex items-baseline justify-between gap-3">
-              <span className="min-w-0 truncate text-[13px] text-body">
-                {row.theyOwe ? `${row.name} → you` : `You → ${row.name}`}
-              </span>
+            <li key={row.id} className="flex items-center gap-2.5 border-b border-line py-2.5">
+              <PersonAvatar name={row.name} size="sm" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[14px] font-medium text-ink">{row.name}</p>
+                <p className="text-[10.5px] text-ink-muted">
+                  {row.theyOwe ? 'owes you' : 'you owe'}
+                </p>
+                <PairCreditLines credits={row.credits} />
+              </div>
               <Money
                 amount={row.amount}
                 currency={currency}
-                className="shrink-0 text-[13px] text-ink"
+                className="shrink-0 text-[14px] text-ink"
               />
             </li>
           ))}
         </ul>
-      </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="mt-4">
+          <p className="eyebrow text-cobalt">Settlement moves</p>
+          <ul className="mt-2 space-y-1.5">
+            {rows.map((row) => (
+              <li key={row.id} className="flex items-baseline justify-between gap-3">
+                <span className="min-w-0 truncate text-[13px] text-body">
+                  {row.theyOwe ? `${row.name} → you` : `You → ${row.name}`}
+                </span>
+                <Money
+                  amount={row.amount}
+                  currency={currency}
+                  className="shrink-0 text-[13px] text-ink"
+                />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {settledRows.length > 0 && (
+        <div className="mt-4">
+          <p className="eyebrow text-cobalt">Settled accounts</p>
+          <ul className={rows.length === 0 ? 'mt-2 border-t border-line' : 'mt-2'}>
+            {settledRows.map((row) => (
+              <li key={row.id} className="border-b border-line py-2.5">
+                <Link
+                  href={`/people/${row.id}`}
+                  className="flex items-center gap-2.5 hover:opacity-70"
+                >
+                  <PersonAvatar name={row.name} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[14px] font-medium text-ink">{row.name}</p>
+                    <PairCreditLines credits={row.credits} />
+                  </div>
+                  <span className="shrink-0 text-[10px] font-medium tracking-[0.12em] text-cobalt uppercase">
+                    Details
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </SectionLine>
   );
 }

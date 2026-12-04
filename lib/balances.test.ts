@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Prisma } from '@/lib/generated/prisma/client';
 import type { PersonLedgerCreditRow } from './person-ledger';
-import { getPairDetail, loadPairCredits } from './balances';
+import { getCreditOnlyPairs, getPairBalances, getPairDetail, loadPairCredits } from './balances';
+import { summarizePairCredits } from './outstanding';
 
 /**
  * A stand-in for `@/lib/db`.
@@ -33,6 +34,12 @@ const fake = vi.hoisted(() => {
         return (condition as Row[]).some((branch) => matches(row, branch));
       }
       if (condition !== null && typeof condition === 'object') {
+        if ('in' in condition) {
+          return (condition.in as unknown[]).includes(row[key]);
+        }
+        if ('not' in condition) {
+          return row[key] !== condition.not;
+        }
         const related = row[key];
         return typeof related === 'object' && related !== null
           ? matches(related as Row, condition as Row)
@@ -48,6 +55,8 @@ const fake = vi.hoisted(() => {
         state.users.find((user) => matches(user, where)) ?? null,
       findFirst: async ({ where }: { where: Row }) =>
         state.users.find((user) => matches(user, where)) ?? null,
+      findMany: async ({ where }: { where: Row }) =>
+        state.users.filter((user) => matches(user, where)),
     },
     expenseSplit: {
       findMany: async ({ where }: { where: Row }) =>
@@ -92,6 +101,8 @@ function seedSplit(input: {
     userId: input.debtorId,
     amount: dec(input.amount),
     settledAmount: dec(input.settledAmount ?? '0'),
+    settledAt: null,
+    user: { name: input.debtorId, phone: null, isRegistered: true },
     expense: {
       id: `expense-${input.id}`,
       createdAt: date,
@@ -168,6 +179,45 @@ describe('loadPairCredits', () => {
     expect(
       settlements.map((settlement) => `${settlement.fromUserId}:${settlement.toUserId}`).sort(),
     ).toEqual([`${ALEX}:${VIEWER}`, `${VIEWER}:${ALEX}`]);
+  });
+});
+
+describe('getCreditOnlyPairs', () => {
+  it('returns a zero-net pair when credit survives after every share closes', async () => {
+    seedSettlement({ fromUserId: ALEX, toUserId: VIEWER, amount: '10.00' });
+
+    const pairs = await getPairBalances(VIEWER);
+    expect(pairs).toHaveLength(0);
+
+    const credits = summarizePairCredits(VIEWER, await loadPairCredits(VIEWER));
+    const creditOnly = await getCreditOnlyPairs(pairs, credits);
+
+    expect(creditOnly).toHaveLength(1);
+    expect(creditOnly[0].counterparty.id).toBe(ALEX);
+    expect(creditOnly[0].counterparty.name).toBe('Alex');
+    expect(creditOnly[0].net.toFixed(2)).toBe('0.00');
+    expect(creditOnly[0].amountOwedToMe.toFixed(2)).toBe('0.00');
+    expect(creditOnly[0].amountIOwe.toFixed(2)).toBe('0.00');
+  });
+
+  it('does not duplicate a counterparty that still has an open balance', async () => {
+    seedSplit({ id: 'alex-owes', debtorId: ALEX, payerId: VIEWER, amount: '20.00' });
+    seedSettlement({ fromUserId: ALEX, toUserId: VIEWER, amount: '10.00' });
+
+    const pairs = await getPairBalances(VIEWER);
+    const credits = summarizePairCredits(VIEWER, await loadPairCredits(VIEWER));
+    const creditOnly = await getCreditOnlyPairs(pairs, credits);
+
+    expect(pairs).toHaveLength(1);
+    expect(creditOnly).toHaveLength(0);
+  });
+
+  it('omits a deleted counterparty', async () => {
+    seedSettlement({ fromUserId: ALEX, toUserId: VIEWER, amount: '10.00' });
+    fake.state.users.find((user) => user.id === ALEX)!.deletedAt = new Date();
+
+    const credits = summarizePairCredits(VIEWER, await loadPairCredits(VIEWER));
+    expect(await getCreditOnlyPairs([], credits)).toHaveLength(0);
   });
 });
 
