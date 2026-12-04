@@ -357,6 +357,14 @@ export default async function PersonDetailPage({
 
     const unreadFromThem = unreadCount > 0;
     const { counterparty } = detail;
+    const viewerPayment = await db.user.findUnique({
+      where: { id: user.id },
+      select: { fpsId: true, paymeLink: true },
+    });
+    const payment = {
+      fpsId: viewerPayment?.fpsId ?? null,
+      paymeLink: viewerPayment?.paymeLink ?? null,
+    };
     // The ledger already resolved the viewer's home currency; don't ask again.
     const userCurrency = detail.ledger.viewerCurrency;
 
@@ -388,12 +396,32 @@ export default async function PersonDetailPage({
                 counterparty={detail.counterparty}
                 items={detail.items}
                 viewerCurrency={userCurrency}
+                payment={payment}
               >
                 {unreadFromThem && <MarkRemindersReadButton fromId={counterparty.id} />}
               </CounterpartyActions>
             }
           />
         </div>
+
+        {detail.amountOwedToMe.gt(0) && !payment.fpsId && !payment.paymeLink && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-dashed border-line-strong bg-soft/40 px-4 py-3">
+            <p className="max-w-[60ch] text-[12px] leading-relaxed text-body">
+              <span className="font-semibold text-ink">
+                Add a way for {counterparty.name} to pay you.
+              </span>{' '}
+              FPS or PayMe, attached to every reminder you send.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              nativeButton={false}
+              render={<Link href="/settings#payment" />}
+            >
+              Add payment details
+            </Button>
+          </div>
+        )}
 
         <div className="mt-6">
           <BalanceStrip

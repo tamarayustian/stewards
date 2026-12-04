@@ -11,17 +11,20 @@ import { type PairSummary, type PairDetail } from '@/lib/balance-math';
 import { type Currency } from '@/lib/currencies';
 import { type ReminderRow } from '@/lib/balances';
 import { type PairCreditGroups } from '@/lib/pair-credits';
+import { NO_PAYMENT_DETAILS, type PaymentDetails } from '@/lib/payments';
 
 export function BalanceList({
   reminders,
   rows,
   userCurrency,
   credits,
+  payment = NO_PAYMENT_DETAILS,
 }: {
   reminders: ReminderRow[];
   rows: { pair: PairSummary; detail: PairDetail | null }[];
   userCurrency: Currency;
   credits: PairCreditGroups;
+  payment?: PaymentDetails;
 }) {
   return (
     <>
@@ -88,6 +91,7 @@ export function BalanceList({
                           counterparty={pair.counterparty}
                           items={detail?.items ?? []}
                           viewerCurrency={userCurrency}
+                          payment={payment}
                         />
                         <Link
                           href={`/people/${counterparty.id}`}

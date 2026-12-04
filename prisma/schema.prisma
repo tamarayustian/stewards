@@ -15,6 +15,8 @@ model User {
   isRegistered Boolean   @default(false)
   avatarUrl    String?
   currency     String    @default("HKD")
+  fpsId        String?
+  paymeLink    String?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   deletedAt    DateTime?

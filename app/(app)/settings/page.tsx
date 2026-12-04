@@ -8,6 +8,7 @@ import { CurrencyCard } from '@/components/currency-card';
 import { FeedbackCard } from '@/components/feedback-card';
 import { InviteFriend } from '@/components/invite-friend';
 import { PageHead } from '@/components/page-head';
+import { PaymentCard } from '@/components/payment-card';
 import { ProfileCard } from '@/components/profile-card';
 import { SettingsBlock } from '@/components/settings-block';
 import { Button } from '@/components/ui/button';
@@ -20,9 +21,10 @@ const indexItems = [
   { id: 'email', number: '02', label: 'Email' },
   { id: 'password', number: '03', label: 'Password' },
   { id: 'currency', number: '04', label: 'Currency' },
-  { id: 'invite', number: '05', label: 'Invite' },
-  { id: 'feedback', number: '06', label: 'Feedback' },
-  { id: 'signout', number: '07', label: 'Sign out' },
+  { id: 'payment', number: '05', label: 'Payment' },
+  { id: 'invite', number: '06', label: 'Invite' },
+  { id: 'feedback', number: '07', label: 'Feedback' },
+  { id: 'signout', number: '08', label: 'Sign out' },
 ];
 
 export default async function SettingsPage() {
@@ -34,7 +36,7 @@ export default async function SettingsPage() {
 
   const profile = await db.user.findUnique({
     where: { id: user.id },
-    select: { name: true, email: true, phone: true, currency: true },
+    select: { name: true, email: true, phone: true, currency: true, fpsId: true, paymeLink: true },
   });
 
   const name = profile?.name ?? (user.user_metadata?.name as string | undefined) ?? 'You';
@@ -111,8 +113,17 @@ export default async function SettingsPage() {
           </SettingsBlock>
 
           <SettingsBlock
-            id="invite"
+            id="payment"
             number="05"
+            title="How people pay you"
+            description="Optional. Shown only to people who owe you, and only on HKD reminders."
+          >
+            <PaymentCard fpsId={profile?.fpsId ?? null} paymeLink={profile?.paymeLink ?? null} />
+          </SettingsBlock>
+
+          <SettingsBlock
+            id="invite"
+            number="06"
             title="Invite a friend"
             description="Send a sign-up link by copy, email, or WhatsApp."
           >
@@ -121,7 +132,7 @@ export default async function SettingsPage() {
 
           <SettingsBlock
             id="feedback"
-            number="06"
+            number="07"
             title="Feedback"
             description="Tell us what is working, what is broken, or what is missing."
           >
@@ -130,7 +141,7 @@ export default async function SettingsPage() {
 
           <SettingsBlock
             id="signout"
-            number="07"
+            number="08"
             title="Sign out"
             description="End this session on this device. Your ledger stays where it is."
           >

@@ -3,6 +3,12 @@ import { Prisma as PrismaValue } from '@/lib/generated/prisma/browser';
 import { CURRENCIES, type Currency } from '@/lib/currencies';
 import { formatExpenseDay } from '@/lib/expense-date';
 import { formatMoney } from '@/lib/money';
+import {
+  hasPaymentDetails,
+  paymentLines,
+  NO_PAYMENT_DETAILS,
+  type PaymentDetails,
+} from '@/lib/payments';
 
 export type Direction = 'theyOweMe' | 'iOweThem';
 
@@ -163,6 +169,7 @@ export function buildWhatsAppDraft(
   items: PairItem[],
   origin: string,
   viewerCurrency: Currency = 'HKD',
+  payment: PaymentDetails = NO_PAYMENT_DETAILS,
 ) {
   const owedToMe = items.filter((item) => item.direction === 'theyOweMe');
   const total = owedToMe.reduce((sum, item) => sum + item.convertedAmount, 0);
@@ -180,8 +187,12 @@ export function buildWhatsAppDraft(
     `Hi ${name}! Here's a quick recap of the expenses we've split — ${formatMoney(total, viewerCurrency)} across ${count} ${count === 1 ? 'expense' : 'expenses'}:`,
     ...lines,
     '',
-    `You can settle whenever you're ready: ${origin}/people`,
+    // FPS and PayMe settle in HKD, so they only ride along when every debt is HKD.
+    ...(owedToMe.every((item) => item.currency === 'HKD') && hasPaymentDetails(payment)
+      ? [`You can settle whenever you're ready:`, ...paymentLines(payment), '']
+      : []),
     'Thanks!',
+    `Summarized with Stewards — ${origin}/`,
   ].join('\n');
 }
 

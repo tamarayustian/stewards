@@ -25,6 +25,7 @@ import { fetchExchangeRate } from '@/lib/rates';
 import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
 import { canManageGroup, isAccountBackedMember } from '@/lib/group-roles';
 import { validatePhone } from '@/lib/auth-validation';
+import { parsePaymentDetails } from '@/lib/payments';
 import { addContact } from '@/lib/users';
 import { EMAIL_RE } from '@/lib/auth-validation';
 import { validateSettlementEditInput, validateSettlementInput } from '@/lib/settlement-input';
@@ -1725,6 +1726,29 @@ export async function updateCurrency(_prev: unknown, formData: FormData) {
   revalidatePath('/settings');
   revalidatePath('/dashboard');
   revalidatePath('/people');
+  return { success: true };
+}
+
+export async function updatePaymentDetails(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const parsed = parsePaymentDetails(
+    (formData.get('fpsId') as string) ?? '',
+    (formData.get('paymeLink') as string) ?? '',
+  );
+  if ('error' in parsed) {
+    return { error: parsed.error };
+  }
+
+  await db.user.update({
+    where: { id: user.id },
+    data: { fpsId: parsed.value.fpsId, paymeLink: parsed.value.paymeLink },
+  });
+
+  revalidatePath('/settings');
+  revalidatePath('/people');
+  revalidatePath('/expenses');
   return { success: true };
 }
 

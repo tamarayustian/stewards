@@ -49,7 +49,10 @@ export default async function ActivityPage({
 
   const [balances, profile, hasActivity] = await Promise.all([
     getBalances(user.id),
-    db.user.findUnique({ where: { id: user.id }, select: { currency: true } }),
+    db.user.findUnique({
+      where: { id: user.id },
+      select: { currency: true, fpsId: true, paymeLink: true },
+    }),
     hasAnyActivity(user.id),
   ]);
   const currency = (profile?.currency ?? 'HKD') as Currency;
@@ -205,6 +208,7 @@ export default async function ActivityPage({
         rows={rows}
         userCurrency={viewerCurrency}
         credits={credits}
+        payment={{ fpsId: profile?.fpsId ?? null, paymeLink: profile?.paymeLink ?? null }}
       />
     </div>
   );

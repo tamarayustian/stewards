@@ -144,10 +144,47 @@ describe('buildWhatsAppDraft', () => {
       "Hi Tamara! Here's a quick recap of the expenses we've split — HK$100.00 across 1 expense:",
     );
     expect(lines[1]).toContain('Dinner');
-    expect(lines[3]).toBe("You can settle whenever you're ready: http://localhost:3000/people");
-    expect(lines[4]).toBe('Thanks!');
+    expect(lines[3]).toBe('Thanks!');
+    expect(lines[4]).toBe('Summarized with Stewards — http://localhost:3000/');
     expect(draft).not.toContain('60.00');
     expect(draft).not.toContain('you owe me');
+  });
+
+  it('attaches HKD payment details above the sign-off', () => {
+    const draft = buildWhatsAppDraft('Tamara', items, 'https://stewards-nine.vercel.app', 'HKD', {
+      fpsId: '9123 4567',
+      paymeLink: 'https://payme.hsbc/tamara',
+    });
+    expect(draft).toContain(
+      "You can settle whenever you're ready:\nFPS · 9123 4567\nPayMe · https://payme.hsbc/tamara",
+    );
+    const lines = draft.split('\n');
+    expect(lines[lines.length - 1]).toBe(
+      'Summarized with Stewards — https://stewards-nine.vercel.app/',
+    );
+  });
+
+  it('omits payment details when any debt is not in HKD', () => {
+    const usd: PairItem[] = [
+      {
+        id: 's4',
+        expenseId: 'e4',
+        date: new Date('2026-08-18T12:00:00Z'),
+        note: 'Hotel',
+        amount: 30,
+        currency: 'USD',
+        myShare: 0,
+        theirShare: 30,
+        convertedAmount: 235,
+        direction: 'theyOweMe',
+      },
+    ];
+    const draft = buildWhatsAppDraft('Tamara', usd, 'https://stewards.app', 'HKD', {
+      fpsId: '9123 4567',
+      paymeLink: 'https://payme.hsbc/tamara',
+    });
+    expect(draft).not.toContain('FPS');
+    expect(draft).not.toContain('PayMe');
   });
 
   it('pluralizes across expenses', () => {
