@@ -18,9 +18,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const fake = vi.hoisted(() => {
   const db = {
     $transaction: vi.fn(),
+    $queryRaw: vi.fn(),
     group: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
-    user: { findUnique: vi.fn() },
-    contact: { findMany: vi.fn() },
+    user: { findUnique: vi.fn(), findFirst: vi.fn() },
+    contact: { findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
     expense: { findFirst: vi.fn() },
   };
   return { db };
@@ -41,6 +42,8 @@ import { getCurrentUser } from '@/lib/auth';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { rebuildPairAllocations, resetPayerSelfSplit } from '@/lib/settlements';
 import {
+  addContactToGroup,
+  addExistingContact,
   archiveGroup,
   cancelInvite,
   createExpense,
@@ -48,6 +51,7 @@ import {
   deleteExpense,
   deleteGroup,
   editExpense,
+  findPerson,
   inviteToGroup,
   renameGroup,
   settleAll,
@@ -68,6 +72,7 @@ type Tx = {
   groupMember: {
     findFirst: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
+    create: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
     updateMany: ReturnType<typeof vi.fn>;
   };
@@ -93,10 +98,11 @@ type Tx = {
     deleteMany: ReturnType<typeof vi.fn>;
   };
   ledgerEvent: { create: ReturnType<typeof vi.fn> };
-  contact: { findMany: ReturnType<typeof vi.fn> };
+  contact: { findMany: ReturnType<typeof vi.fn>; findFirst: ReturnType<typeof vi.fn> };
   groupInvite: {
     findFirst: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
   };
 };
@@ -138,6 +144,7 @@ function makeTx(options: {
     groupMember: {
       findFirst: vi.fn(async () => membershipLookups[lookup++] ?? null),
       findMany: vi.fn().mockResolvedValue([]),
+      create: vi.fn().mockResolvedValue({}),
       update: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
@@ -167,10 +174,14 @@ function makeTx(options: {
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     ledgerEvent: { create: vi.fn().mockResolvedValue({}) },
-    contact: { findMany: vi.fn().mockResolvedValue([]) },
+    contact: {
+      findMany: vi.fn().mockResolvedValue([]),
+      findFirst: vi.fn().mockResolvedValue(null),
+    },
     groupInvite: {
       findFirst: vi.fn().mockResolvedValue(null),
       create: vi.fn().mockResolvedValue({}),
+      update: vi.fn().mockResolvedValue({}),
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
   };
@@ -201,6 +212,10 @@ beforeEach(() => {
   fake.db.group.findFirst.mockReset();
   fake.db.user.findUnique.mockReset();
   fake.db.contact.findMany.mockReset();
+  fake.db.$queryRaw.mockReset();
+  fake.db.user.findFirst.mockReset();
+  fake.db.contact.findUnique.mockReset();
+  fake.db.contact.upsert.mockReset();
   vi.mocked(getCurrentUser).mockResolvedValue(VIEWER);
   fake.db.group.create.mockResolvedValue({ id: GROUP });
 });
@@ -655,6 +670,235 @@ describe('inviteToGroup', () => {
 
     await expect(inviteToGroup(undefined, form())).resolves.toEqual({ error: 'Group not found.' });
     expect(tx.groupInvite.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('addContactToGroup', () => {
+  const form = (contactId = 'user-2') => fd({ groupId: GROUP, contactId });
+
+  it('adds a registered contact as a member and records a joined invite', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [{ id: 'membership-1', role: 'owner' }, null],
+      }),
+    );
+    tx.contact.findFirst.mockResolvedValue({
+      contact: { id: 'user-2', email: 'Friend@Example.com', isRegistered: true },
+    });
+
+    await expect(addContactToGroup(undefined, form())).resolves.toEqual({ ok: true });
+    expect(tx.contact.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { ownerId: VIEWER.id, contactId: 'user-2', contact: { deletedAt: null } },
+      }),
+    );
+    expect(tx.groupMember.create).toHaveBeenCalledWith({
+      data: { groupId: GROUP, userId: 'user-2', role: 'member' },
+    });
+    expect(tx.groupInvite.create).toHaveBeenCalledWith({
+      data: {
+        groupId: GROUP,
+        email: 'friend@example.com',
+        inviterId: VIEWER.id,
+        status: 'joined',
+        resolvedAt: expect.any(Date),
+      },
+    });
+  });
+
+  it('adds a ghost contact as a member without creating an invite', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [{ id: 'membership-1', role: 'owner' }, null],
+      }),
+    );
+    tx.contact.findFirst.mockResolvedValue({
+      contact: { id: 'ghost-1', email: null, isRegistered: false },
+    });
+
+    await expect(addContactToGroup(undefined, form('ghost-1'))).resolves.toEqual({ ok: true });
+    expect(tx.groupMember.create).toHaveBeenCalledWith({
+      data: { groupId: GROUP, userId: 'ghost-1', role: 'member' },
+    });
+    expect(tx.groupInvite.create).not.toHaveBeenCalled();
+  });
+
+  it('marks an existing pending invite joined instead of creating a duplicate', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [{ id: 'membership-1', role: 'owner' }, null],
+      }),
+    );
+    tx.contact.findFirst.mockResolvedValue({
+      contact: { id: 'user-2', email: 'friend@example.com', isRegistered: true },
+    });
+    tx.groupInvite.findFirst.mockResolvedValue({ id: 'invite-1', status: 'pending' });
+
+    await expect(addContactToGroup(undefined, form())).resolves.toEqual({ ok: true });
+    expect(tx.groupInvite.update).toHaveBeenCalledWith({
+      where: { id: 'invite-1' },
+      data: { status: 'joined', resolvedAt: expect.any(Date) },
+    });
+    expect(tx.groupInvite.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects someone who is already a member', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [{ id: 'membership-1', role: 'owner' }, { id: 'membership-2' }],
+      }),
+    );
+    tx.contact.findFirst.mockResolvedValue({
+      contact: { id: 'user-2', email: 'friend@example.com', isRegistered: true },
+    });
+
+    await expect(addContactToGroup(undefined, form())).resolves.toEqual({
+      error: 'Already a member of this group.',
+    });
+    expect(tx.groupMember.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a contact the owner does not have', async () => {
+    const tx = useTransaction(
+      makeTx({
+        role: 'owner',
+        membershipLookups: [{ id: 'membership-1', role: 'owner' }, null],
+      }),
+    );
+
+    await expect(addContactToGroup(undefined, form('stranger'))).resolves.toEqual({
+      error: 'Contact not found.',
+    });
+    expect(tx.groupMember.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['member', 'admin', ''])('rejects role %j without adding', async (role) => {
+    const tx = useTransaction(makeTx({ role }));
+
+    await expect(addContactToGroup(undefined, form())).resolves.toEqual({
+      error: 'Only the group owner can add people.',
+    });
+    expect(tx.groupMember.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-member without adding', async () => {
+    const tx = useTransaction(makeTx({ role: null }));
+
+    await expect(addContactToGroup(undefined, form())).resolves.toEqual({
+      error: 'Group not found.',
+    });
+    expect(tx.groupMember.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects an archived group', async () => {
+    const tx = useTransaction(makeTx({ role: 'owner', archived: true }));
+
+    await expect(addContactToGroup(undefined, form())).resolves.toEqual({
+      error: 'This group is archived. Unarchive it to add people.',
+    });
+    expect(tx.groupMember.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('findPerson', () => {
+  it('finds a registered user by exact email and reports contact status', async () => {
+    fake.db.user.findFirst.mockResolvedValue({ id: 'user-2', name: 'Marco' });
+    fake.db.contact.findUnique.mockResolvedValue({ id: 'contact-1' });
+
+    await expect(findPerson(undefined, fd({ query: ' Marco@Example.com ' }))).resolves.toEqual({
+      person: { id: 'user-2', name: 'Marco', isContact: true },
+    });
+    expect(fake.db.user.findFirst).toHaveBeenCalledWith({
+      where: {
+        email: { equals: 'marco@example.com', mode: 'insensitive' },
+        isRegistered: true,
+        deletedAt: null,
+        id: { not: VIEWER.id },
+      },
+      select: { id: true, name: true },
+    });
+  });
+
+  it('finds a registered user by phone digits', async () => {
+    fake.db.$queryRaw.mockResolvedValue([{ id: 'user-2', name: 'Marco' }]);
+    fake.db.contact.findUnique.mockResolvedValue(null);
+
+    await expect(findPerson(undefined, fd({ query: '+852 9123 4567' }))).resolves.toEqual({
+      person: { id: 'user-2', name: 'Marco', isContact: false },
+    });
+    expect(fake.db.$queryRaw).toHaveBeenCalled();
+  });
+
+  it('rejects an ambiguous phone suffix', async () => {
+    fake.db.$queryRaw.mockResolvedValue([
+      { id: 'user-2', name: 'Marco' },
+      { id: 'user-3', name: 'Marco Two' },
+    ]);
+
+    await expect(findPerson(undefined, fd({ query: '91234567' }))).resolves.toEqual({
+      error: 'That number matches more than one person. Include the country code.',
+    });
+  });
+
+  it('returns guidance when nobody matches', async () => {
+    fake.db.user.findFirst.mockResolvedValue(null);
+
+    await expect(findPerson(undefined, fd({ query: 'nobody@example.com' }))).resolves.toEqual({
+      error: 'No one on Stewards matches that. Add them as a person, or send an invite.',
+    });
+  });
+
+  it('rejects own email without querying', async () => {
+    await expect(findPerson(undefined, fd({ query: 'owner@example.com' }))).resolves.toEqual({
+      error: "That's your own email.",
+    });
+    expect(fake.db.user.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('does not search by name', async () => {
+    await expect(findPerson(undefined, fd({ query: 'Marco' }))).resolves.toEqual({
+      error: 'Search by full phone number or exact email address.',
+    });
+    expect(fake.db.user.findFirst).not.toHaveBeenCalled();
+    expect(fake.db.$queryRaw).not.toHaveBeenCalled();
+  });
+});
+
+describe('addExistingContact', () => {
+  it('adds a registered user to the viewer contacts', async () => {
+    fake.db.user.findFirst.mockResolvedValue({ id: 'user-2' });
+
+    await expect(addExistingContact(undefined, fd({ contactId: 'user-2' }))).resolves.toEqual({
+      added: true,
+      contactId: 'user-2',
+    });
+    expect(fake.db.contact.upsert).toHaveBeenCalledWith({
+      where: { ownerId_contactId: { ownerId: VIEWER.id, contactId: 'user-2' } },
+      create: { ownerId: VIEWER.id, contactId: 'user-2' },
+      update: {},
+    });
+  });
+
+  it('rejects a ghost or missing user', async () => {
+    fake.db.user.findFirst.mockResolvedValue(null);
+
+    await expect(addExistingContact(undefined, fd({ contactId: 'ghost-1' }))).resolves.toEqual({
+      error: 'Person not found.',
+    });
+    expect(fake.db.contact.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects adding yourself', async () => {
+    fake.db.user.findFirst.mockResolvedValue({ id: VIEWER.id });
+
+    await expect(addExistingContact(undefined, fd({ contactId: VIEWER.id }))).resolves.toEqual({
+      error: 'Person not found.',
+    });
+    expect(fake.db.contact.upsert).not.toHaveBeenCalled();
   });
 });
 

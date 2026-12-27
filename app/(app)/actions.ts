@@ -26,6 +26,7 @@ import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
 import { canManageGroup, isAccountBackedMember } from '@/lib/group-roles';
 import { validatePhone } from '@/lib/auth-validation';
 import { parsePaymentDetails } from '@/lib/payments';
+import { parsePeopleSearchInput } from '@/lib/people-search';
 import { addContact } from '@/lib/users';
 import { EMAIL_RE } from '@/lib/auth-validation';
 import { validateSettlementEditInput, validateSettlementInput } from '@/lib/settlement-input';
@@ -217,6 +218,88 @@ export async function addFriend(formData: FormData) {
   const result = await addContact({ ownerId: user.id, name, email, phone });
   revalidatePath('/people');
   return result;
+}
+
+/**
+ * Look up someone who already has a Stewards account by the exact email or
+ * phone the viewer already knows. Names are not searchable — see
+ * `lib/people-search.ts`.
+ */
+export async function findPerson(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const query = parsePeopleSearchInput((formData.get('query') as string) ?? '');
+  if (query.kind === 'invalid') {
+    return { error: 'Search by full phone number or exact email address.' };
+  }
+
+  let matches: { id: string; name: string }[] = [];
+
+  if (query.kind === 'email') {
+    if (user.email && query.email === user.email.toLowerCase()) {
+      return { error: "That's your own email." };
+    }
+    const found = await db.user.findFirst({
+      where: {
+        email: { equals: query.email, mode: 'insensitive' },
+        isRegistered: true,
+        deletedAt: null,
+        id: { not: user.id },
+      },
+      select: { id: true, name: true },
+    });
+    matches = found ? [found] : [];
+  } else {
+    matches = await db.$queryRaw<{ id: string; name: string }[]>`
+      SELECT id, name FROM "User"
+      WHERE "isRegistered" = true
+        AND "deletedAt" IS NULL
+        AND id <> ${user.id}
+        AND RIGHT(REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g'), LENGTH(${query.digits})) = ${query.digits}
+      LIMIT 2
+    `;
+  }
+
+  if (matches.length === 0) {
+    return { error: 'No one on Stewards matches that. Add them as a person, or send an invite.' };
+  }
+  if (matches.length > 1) {
+    return { error: 'That number matches more than one person. Include the country code.' };
+  }
+
+  const person = matches[0];
+  const contact = await db.contact.findUnique({
+    where: { ownerId_contactId: { ownerId: user.id, contactId: person.id } },
+    select: { id: true },
+  });
+
+  return { person: { id: person.id, name: person.name, isContact: contact !== null } };
+}
+
+export async function addExistingContact(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const contactId = (formData.get('contactId') as string) ?? '';
+  if (!contactId) return { error: 'Person not found.' };
+
+  const target = await db.user.findFirst({
+    where: { id: contactId, isRegistered: true, deletedAt: null },
+    select: { id: true },
+  });
+  if (!target || target.id === user.id) {
+    return { error: 'Person not found.' };
+  }
+
+  await db.contact.upsert({
+    where: { ownerId_contactId: { ownerId: user.id, contactId: target.id } },
+    create: { ownerId: user.id, contactId: target.id },
+    update: {},
+  });
+
+  revalidatePath('/people');
+  return { added: true as const, contactId: target.id };
 }
 
 export async function removeContact(_prev: unknown, formData: FormData) {
@@ -1559,6 +1642,89 @@ export async function inviteToGroup(_prev: unknown, formData: FormData) {
 
   revalidatePath('/people');
   revalidatePath(`/people/${groupId}`);
+}
+
+/**
+ * Add one of the owner's contacts straight into the group. Ghost contacts get
+ * a membership only; account-backed contacts also get a joined invite row so
+ * the existing "you were added to a group" notice fires for them.
+ */
+export async function addContactToGroup(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const groupId = (formData.get('groupId') as string) ?? '';
+  const contactId = (formData.get('contactId') as string) ?? '';
+  if (!groupId) return { error: 'Group not found.' };
+  if (!contactId) return { error: 'Contact not found.' };
+
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('add people');
+      if (locked.group.archivedAt) {
+        return {
+          ok: false as const,
+          error: 'This group is archived. Unarchive it to add people.',
+        };
+      }
+
+      const contact = await tx.contact.findFirst({
+        where: { ownerId: user.id, contactId, contact: { deletedAt: null } },
+        include: {
+          contact: { select: { id: true, email: true, isRegistered: true } },
+        },
+      });
+      if (!contact) {
+        return { ok: false as const, error: 'Contact not found.' };
+      }
+
+      const existingMember = await tx.groupMember.findFirst({
+        where: { groupId, userId: contactId },
+        select: { id: true },
+      });
+      if (existingMember) {
+        return { ok: false as const, error: 'Already a member of this group.' };
+      }
+
+      await tx.groupMember.create({
+        data: { groupId, userId: contactId, role: 'member' },
+      });
+
+      const target = contact.contact;
+      if (target.isRegistered && target.email) {
+        const email = target.email.trim().toLowerCase();
+        const invite = await tx.groupInvite.findFirst({
+          where: { groupId, email },
+          select: { id: true, status: true },
+        });
+        if (!invite) {
+          await tx.groupInvite.create({
+            data: {
+              groupId,
+              email,
+              inviterId: user.id,
+              status: 'joined',
+              resolvedAt: new Date(),
+            },
+          });
+        } else if (invite.status === 'pending') {
+          await tx.groupInvite.update({
+            where: { id: invite.id },
+            data: { status: 'joined', resolvedAt: new Date() },
+          });
+        }
+      }
+
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
+
+  revalidateGroupPaths(groupId);
+  return { ok: true as const };
 }
 
 export async function cancelInvite(_prev: unknown, formData: FormData) {

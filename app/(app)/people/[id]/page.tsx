@@ -23,7 +23,8 @@ import { initials } from '@/lib/avatars';
 import { getPairDetail } from '@/lib/balances';
 import db from '@/lib/db';
 import { formatExpenseDate } from '@/lib/expense-date';
-import { getActivity, getGroup, type ActivityFilter } from '@/lib/expenses';
+import { getActivity, getGroup, listContacts, type ActivityFilter } from '@/lib/expenses';
+import { GroupContactPicker } from '@/components/group-contact-picker';
 
 export default async function PersonDetailPage({
   params,
@@ -49,6 +50,22 @@ export default async function PersonDetailPage({
     const activity = await getActivity(user.id, activeFilter, 50, id);
     const balances = group.balances;
     const isArchived = group.archivedAt !== null;
+    const memberIds = new Set(group.members.map((member) => member.id));
+    const invitedEmails = new Set(group.invites.map((invite) => invite.email.toLowerCase()));
+    const addableContacts =
+      group.viewerRole === 'owner' && !isArchived
+        ? (await listContacts(user.id))
+            .filter(
+              (contact) =>
+                !memberIds.has(contact.id) &&
+                !(contact.email && invitedEmails.has(contact.email.toLowerCase())),
+            )
+            .map((contact) => ({
+              id: contact.id,
+              name: contact.name,
+              isRegistered: contact.isRegistered,
+            }))
+        : [];
 
     return (
       <div className="space-y-8">
@@ -278,9 +295,16 @@ export default async function PersonDetailPage({
                     Invites are paused while this group is archived. Unarchive it to invite someone.
                   </p>
                 ) : (
-                  <div className="mt-4">
-                    <InviteMemberForm groupId={group.id} />
-                  </div>
+                  <>
+                    {addableContacts.length > 0 && (
+                      <div className="mt-4">
+                        <GroupContactPicker groupId={group.id} contacts={addableContacts} />
+                      </div>
+                    )}
+                    <div className="mt-4">
+                      <InviteMemberForm groupId={group.id} />
+                    </div>
+                  </>
                 )}
                 {group.invites.length > 0 && (
                   <ul className="mt-4 divide-y divide-line border-t border-line">

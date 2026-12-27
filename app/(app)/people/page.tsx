@@ -11,6 +11,7 @@ import { Money } from '@/components/money';
 import { PageHead } from '@/components/page-head';
 import { PairCreditLines } from '@/components/pair-credit-lines';
 import { PeopleForm } from '@/components/people-form';
+import { PeopleSearch } from '@/components/people-search';
 import { PersonAvatar } from '@/components/person-avatar';
 import { RemindersInbox } from '@/components/reminders-inbox';
 import { SectionLine } from '@/components/section-line';
@@ -74,6 +75,9 @@ export default async function GroupsPage() {
                 <div className="mt-3">
                   <InviteFriend bare />
                 </div>
+              </div>
+              <div className="sm:col-span-2">
+                <PeopleSearch />
               </div>
             </div>
           }
@@ -299,6 +303,9 @@ export default async function GroupsPage() {
         <aside className="flex min-w-0 flex-col gap-7">
           <section className="border-t-2 border-ink pt-4">
             <PeopleForm />
+          </section>
+          <section className="border-t border-line pt-5">
+            <PeopleSearch />
           </section>
           <section className="border-t border-line pt-5">
             <InviteFriend />
