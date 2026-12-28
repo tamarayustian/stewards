@@ -21,6 +21,11 @@ describe('safeReturnTo', () => {
     expect(safeReturnTo('people/abc')).toBe('/dashboard');
   });
 
+  it('falls back for non-string runtime values', () => {
+    expect(safeReturnTo(['/a', '/b'] as unknown as string)).toBe('/dashboard');
+    expect(safeReturnTo(123 as unknown as string)).toBe('/dashboard');
+  });
+
   it('uses a custom fallback', () => {
     expect(safeReturnTo('https://evil.example', '/people/g1')).toBe('/people/g1');
     expect(safeReturnTo('/expenses', '/people/g1')).toBe('/expenses');
