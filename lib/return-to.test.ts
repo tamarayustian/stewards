@@ -15,6 +15,9 @@ describe('safeReturnTo', () => {
     expect(safeReturnTo('https://evil.example')).toBe('/dashboard');
     expect(safeReturnTo('//evil.example')).toBe('/dashboard');
     expect(safeReturnTo('/\\evil.example')).toBe('/dashboard');
+    expect(safeReturnTo('/\t/evil.example')).toBe('/dashboard');
+    expect(safeReturnTo('/\n/evil.example')).toBe('/dashboard');
+    expect(safeReturnTo('/\r/evil.example')).toBe('/dashboard');
     expect(safeReturnTo('people/abc')).toBe('/dashboard');
   });
 
