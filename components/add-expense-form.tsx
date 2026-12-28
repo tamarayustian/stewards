@@ -102,6 +102,12 @@ export function AddExpenseForm({
       ? initialExpense.participants.filter((p) => p.id !== currentUserId).map((p) => p.id)
       : [],
   );
+  const [selectedGroupUserIds, setSelectedGroupUserIds] = useState<string[]>(() => {
+    const initialGroup = groups.find(
+      (g) => g.id === (initialExpense?.groupId ?? initialGroupId ?? groups[0]?.id ?? ''),
+    );
+    return (initialGroup?.members ?? []).map((m) => m.id);
+  });
   // Editing owns its participant set: add/remove is allowed, and the payer is
   // kept inside it. Create mode derives the set from the mode instead.
   const [editParticipantState, setEditParticipantState] = useState<Participant[]>(
@@ -200,10 +206,13 @@ export function AddExpenseForm({
     })),
   ];
 
-  const groupParticipants: Participant[] = (selectedGroup?.members ?? []).map((m) => ({
+  const groupMembers: Participant[] = (selectedGroup?.members ?? []).map((m) => ({
     id: m.id,
     name: m.id === currentUserId ? 'You' : m.name,
   }));
+  const groupParticipants: Participant[] = groupMembers.filter((m) =>
+    selectedGroupUserIds.includes(m.id),
+  );
 
   const participants: Participant[] = initialExpense
     ? editParticipantState
@@ -259,6 +268,8 @@ export function AddExpenseForm({
     if (next === 'group') {
       const first = groups[0];
       setSelectedGroupId(first?.id ?? '');
+      const memberIds = (first?.members ?? []).map((m) => m.id);
+      setSelectedGroupUserIds(memberIds);
       const rows = (first?.members ?? []).map((m) => ({
         id: m.id,
         name: m.id === currentUserId ? 'You' : m.name,
@@ -289,6 +300,26 @@ export function AddExpenseForm({
 
     resolvePayer(rows);
 
+    if (customized) {
+      setAmounts((prev) => {
+        const nextAmounts = { ...prev };
+        rows.forEach((r) => {
+          if (nextAmounts[r.id] === undefined) nextAmounts[r.id] = '0.00';
+        });
+        return nextAmounts;
+      });
+    } else {
+      setAmounts(equalParticipantAmounts(rows, totalAmount));
+    }
+  }
+
+  function toggleGroupUser(id: string) {
+    const next = selectedGroupUserIds.includes(id)
+      ? selectedGroupUserIds.filter((u) => u !== id)
+      : [...selectedGroupUserIds, id];
+    setSelectedGroupUserIds(next);
+    const rows = groupMembers.filter((m) => next.includes(m.id));
+    resolvePayer(rows);
     if (customized) {
       setAmounts((prev) => {
         const nextAmounts = { ...prev };
@@ -333,6 +364,7 @@ export function AddExpenseForm({
   function selectGroup(id: string) {
     setSelectedGroupId(id);
     const group = groups.find((g) => g.id === id);
+    setSelectedGroupUserIds((group?.members ?? []).map((m) => m.id));
     const rows: Participant[] = (group?.members ?? []).map((m) => ({
       id: m.id,
       name: m.id === currentUserId ? 'You' : m.name,
@@ -620,6 +652,38 @@ export function AddExpenseForm({
                 </option>
               ))}
             </Select>
+            <Label className="mt-4">Split with</Label>
+            <p className="mt-1 text-[11px] text-ink-muted">
+              Only ticked members are part of this expense. Group membership stays the same.
+            </p>
+            <div className="mt-3 max-h-56 divide-y divide-line overflow-y-auto border-y border-line">
+              {groupMembers.map((m) => {
+                const checked = selectedGroupUserIds.includes(m.id);
+                const share = totalCents(amounts[m.id] ?? '') / 100;
+                return (
+                  <label
+                    key={m.id}
+                    className={`flex cursor-pointer items-center gap-3 py-2.5 text-[13px] transition-opacity ${
+                      checked ? 'text-ink' : 'text-ink-muted opacity-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      name="participantId"
+                      value={m.id}
+                      checked={checked}
+                      onChange={() => toggleGroupUser(m.id)}
+                      className="size-4 accent-cobalt"
+                    />
+                    <PersonAvatar name={m.name} size="xs" />
+                    <span className="min-w-0 flex-1 truncate">{m.name}</span>
+                    {checked && (
+                      <Money amount={share} currency={currency} className="text-[12px]" />
+                    )}
+                  </label>
+                );
+              })}
+            </div>
           </section>
         )}
 
