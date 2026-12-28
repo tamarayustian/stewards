@@ -78,9 +78,20 @@ export async function createExpense(_prev: unknown, formData: FormData) {
     if (!group) {
       return { error: 'Group not found.' };
     }
-    // Group expenses split among the whole group. Archive is re-checked under
-    // the row lock in the write transaction below.
-    finalParticipantIds = group.members.map((m) => m.userId);
+    // A group expense can involve any subset of current members; legacy callers
+    // with no participantIds still split across the whole group. Archive is
+    // re-checked under the row lock in the write transaction below.
+    const memberIds = group.members.map((m) => m.userId);
+    const submittedIds = (formData.getAll('participantId') as string[]).filter(Boolean);
+    if (submittedIds.length === 0) {
+      finalParticipantIds = memberIds;
+    } else {
+      const memberSet = new Set(memberIds);
+      if (submittedIds.some((id) => !memberSet.has(id))) {
+        return { error: 'Everyone on a group expense must be a member of the group.' };
+      }
+      finalParticipantIds = memberIds.filter((id) => submittedIds.includes(id));
+    }
   } else {
     const participantIds = (formData.getAll('participantId') as string[]).filter(Boolean);
     const contactLinks = await db.contact.findMany({
