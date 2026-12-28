@@ -7,8 +7,15 @@ import db from '@/lib/db';
 import { type Currency } from '@/lib/currencies';
 import { expenseDateKey } from '@/lib/expense-date';
 import { listGroups, listUsersForDirect } from '@/lib/expenses';
+import { safeReturnTo } from '@/lib/return-to';
 
-export default async function EditExpensePage({ params }: { params: Promise<{ id: string }> }) {
+export default async function EditExpensePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ from?: string }>;
+}) {
   const { id } = await params;
 
   const user = await getCurrentUser();
@@ -36,6 +43,12 @@ export default async function EditExpensePage({ params }: { params: Promise<{ id
   if (expense.groupId && expense.group?.archivedAt) {
     redirect(`/people/${expense.groupId}`);
   }
+
+  const query = await searchParams;
+  const returnTo = safeReturnTo(
+    query.from,
+    expense.groupId ? `/people/${expense.groupId}` : '/dashboard',
+  );
 
   const [groups, users, editGroupMembers] = await Promise.all([
     listGroups(user.id),
@@ -85,6 +98,7 @@ export default async function EditExpensePage({ params }: { params: Promise<{ id
           currentUserId={user.id}
           initialExpense={initialExpense}
           homeCurrency={homeCurrency}
+          returnTo={returnTo}
         />
       </div>
     </>

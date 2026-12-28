@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 
 import { deleteExpense } from '@/app/(app)/actions';
 import { ConfirmAction } from '@/components/confirm-action';
@@ -8,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 export function ExpenseRowMenu({ expenseId }: { expenseId: string }) {
+  const pathname = usePathname();
   return (
     <Popover>
       <PopoverTrigger
@@ -28,7 +30,7 @@ export function ExpenseRowMenu({ expenseId }: { expenseId: string }) {
       />
       <PopoverContent align="end" className="w-44 p-1">
         <Link
-          href={`/expenses/${expenseId}/edit`}
+          href={`/expenses/${expenseId}/edit?from=${encodeURIComponent(pathname)}`}
           className="block rounded-[4px] px-2.5 py-2 text-[12.5px] text-body transition-colors hover:bg-soft hover:text-ink"
         >
           Edit expense
