@@ -12,6 +12,7 @@ import { Select } from '@/components/ui/select';
 import { Money } from '@/components/money';
 import { PersonAvatar } from '@/components/person-avatar';
 import { FormError } from '@/components/form-message';
+import { useToast } from '@/components/toast';
 import { useAddFriend } from '@/components/use-add-friend';
 import { useInviteLink } from '@/components/use-invite-link';
 import { CURRENCIES, type Currency, validateCurrency } from '@/lib/currencies';
@@ -122,10 +123,18 @@ export function AddExpenseForm({
   );
   const [rateError, setRateError] = useState<string | null>(null);
   const [rateLoading, setRateLoading] = useState(currency !== homeCurrency);
-  const [state, action, pending] = useActionState(
-    initialExpense ? editExpense : createExpense,
-    undefined,
-  );
+  const router = useRouter();
+  const { toast } = useToast();
+  const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
+    const result = initialExpense
+      ? await editExpense(prev, formData)
+      : await createExpense(prev, formData);
+    if (result && 'ok' in result) {
+      toast({ title: initialExpense ? 'Expense saved' : 'Expense added', variant: 'success' });
+      router.push('/dashboard');
+    }
+    return result;
+  }, undefined);
   const friend = useAddFriend((added) => {
     setFriends((prev) => (prev.some((f) => f.id === added.id) ? prev : [...prev, added]));
     setSelectedUsers((prev) => (prev.includes(added.id) ? prev : [...prev, added.id]));
@@ -141,7 +150,6 @@ export function AddExpenseForm({
       if (!ok) friend.setError('Could not copy the link.');
     });
   }
-  const router = useRouter();
 
   useEffect(() => {
     if (currency === homeCurrency) return;
@@ -806,7 +814,7 @@ export function AddExpenseForm({
         </section>
 
         <div className="py-5">
-          <FormError message={state?.error} />
+          <FormError message={state && 'error' in state ? state.error : undefined} />
         </div>
       </div>
 

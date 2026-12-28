@@ -4,16 +4,26 @@ import { useActionState, useState } from 'react';
 
 import { addExistingContact, findPerson } from '@/app/(app)/actions';
 import { FormError } from '@/components/form-message';
+import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 export function PeopleSearch() {
   const [query, setQuery] = useState('');
   const [searched, setSearched] = useState('');
+  const { toast } = useToast();
   const [lookup, findAction, finding] = useActionState(findPerson, undefined);
-  const [added, addAction, adding] = useActionState(addExistingContact, undefined);
-
   const person = lookup && 'person' in lookup ? lookup.person : null;
+  const [added, addAction, adding] = useActionState(async (prev: unknown, formData: FormData) => {
+    const result = await addExistingContact(prev, formData);
+    if (result && 'added' in result) {
+      toast({
+        title: `${person?.name ?? 'Person'} added to your contacts`,
+        variant: 'success',
+      });
+    }
+    return result;
+  }, undefined);
   const addedThisPerson = added && 'added' in added && person?.id === added.contactId;
   const isContact = person?.isContact || addedThisPerson;
 

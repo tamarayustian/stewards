@@ -171,6 +171,7 @@ export default async function GroupsPage() {
                             description="The group and its expenses will be hidden from everyone."
                             confirmLabel="Delete"
                             pendingLabel="Deleting…"
+                            successMessage="Group deleted"
                             trigger={
                               <Button
                                 variant="destructive"
@@ -277,6 +278,7 @@ export default async function GroupsPage() {
                           description="They'll stop appearing when you add new expenses. Past expenses stay as they are."
                           confirmLabel="Remove"
                           pendingLabel="Removing…"
+                          successMessage="Contact removed"
                           trigger={
                             <Button variant="ghost" size="sm" className="text-ink-muted">
                               Remove

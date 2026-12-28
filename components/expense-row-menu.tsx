@@ -41,6 +41,7 @@ export function ExpenseRowMenu({ expenseId }: { expenseId: string }) {
           description="The expense and its splits will be hidden from you and everyone else."
           confirmLabel="Delete"
           pendingLabel="Deleting…"
+          successMessage="Expense deleted"
           trigger={
             <button
               type="button"

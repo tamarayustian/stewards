@@ -9,6 +9,7 @@ import {
   unarchiveGroup,
 } from '@/app/(app)/actions';
 import { FormError } from '@/components/form-message';
+import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -32,10 +33,14 @@ export function GroupArchiveForm({
   archived: boolean;
   className?: string;
 }) {
-  const [state, action, pending] = useActionState(
-    archived ? unarchiveGroup : archiveGroup,
-    undefined,
-  );
+  const { toast } = useToast();
+  const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
+    const result = await (archived ? unarchiveGroup : archiveGroup)(prev, formData);
+    if (result && !('error' in result)) {
+      toast({ title: archived ? 'Group unarchived' : 'Group archived', variant: 'success' });
+    }
+    return result;
+  }, undefined);
 
   return (
     <form action={action} className={cn('space-y-2', className)}>
@@ -54,7 +59,7 @@ export function GroupArchiveForm({
             ? 'Unarchive group'
             : 'Archive group'}
       </Button>
-      <FormError message={state?.error} />
+      <FormError message={state && 'error' in state ? state.error : undefined} />
     </form>
   );
 }

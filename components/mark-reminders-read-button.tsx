@@ -3,10 +3,16 @@
 import { useActionState } from 'react';
 
 import { markRemindersRead } from '@/app/(app)/actions';
+import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
 
 export function MarkRemindersReadButton({ fromId }: { fromId?: string }) {
-  const [, action, pending] = useActionState(markRemindersRead, undefined);
+  const { toast } = useToast();
+  const [, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
+    const result = await markRemindersRead(prev, formData);
+    toast({ title: 'Reminders marked read', variant: 'success' });
+    return result;
+  }, undefined);
 
   return (
     <form action={action}>

@@ -9,6 +9,7 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { FormError } from '@/components/form-message';
+import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
 
 export function ConfirmAction({
@@ -19,6 +20,7 @@ export function ConfirmAction({
   confirmLabel,
   pendingLabel = 'Processing…',
   cancelLabel = 'Cancel',
+  successMessage,
   trigger,
 }: {
   action: (prevState: unknown, formData: FormData) => Promise<{ error?: string } | void>;
@@ -28,10 +30,21 @@ export function ConfirmAction({
   confirmLabel: string;
   pendingLabel?: string;
   cancelLabel?: string;
+  successMessage?: string;
   trigger: React.ReactElement;
 }) {
-  const [state, actionFn, pending] = useActionState(action, undefined);
+  const { toast } = useToast();
   const [open, setOpen] = useState(false);
+  const [state, actionFn, pending] = useActionState(
+    async (prevState: unknown, formData: FormData) => {
+      const result = await action(prevState, formData);
+      if (result && 'error' in result && result.error) return result;
+      if (successMessage) toast({ title: successMessage, variant: 'success' });
+      setOpen(false);
+      return result;
+    },
+    undefined,
+  );
 
   return (
     <>

@@ -1,9 +1,11 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { useActionState } from 'react';
 
 import { createGroup } from '@/app/(app)/actions';
 import { FormError } from '@/components/form-message';
+import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -18,7 +20,16 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 export function GroupForm() {
-  const [state, action, pending] = useActionState(createGroup, undefined);
+  const router = useRouter();
+  const { toast } = useToast();
+  const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
+    const result = await createGroup(prev, formData);
+    if (result && 'ok' in result) {
+      toast({ title: 'Group created', variant: 'success' });
+      router.push(`/people/${result.groupId}`);
+    }
+    return result;
+  }, undefined);
 
   return (
     <Dialog>
@@ -46,7 +57,7 @@ export function GroupForm() {
             <Label htmlFor="group-description">Description (optional)</Label>
             <Input id="group-description" name="description" placeholder="e.g. Flat 4B bills" />
           </div>
-          <FormError message={state?.error} />
+          <FormError message={state && 'error' in state ? state.error : undefined} />
           <div className="flex justify-end gap-2 pt-1">
             <DialogClose
               render={

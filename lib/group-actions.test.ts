@@ -650,7 +650,7 @@ describe('inviteToGroup', () => {
       }),
     );
 
-    await expect(inviteToGroup(undefined, form())).resolves.toBeUndefined();
+    await expect(inviteToGroup(undefined, form())).resolves.toEqual({ ok: true });
     expect(tx.groupInvite.create).toHaveBeenCalledWith({
       data: { groupId: GROUP, email: 'friend@example.com', inviterId: VIEWER.id },
     });

@@ -5,6 +5,7 @@ import { useActionState } from 'react';
 import { addContactToGroup } from '@/app/(app)/actions';
 import { FormError } from '@/components/form-message';
 import { StatePill } from '@/components/state-pill';
+import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
 
 export type GroupContactCandidate = {
@@ -14,7 +15,14 @@ export type GroupContactCandidate = {
 };
 
 function ContactRow({ groupId, contact }: { groupId: string; contact: GroupContactCandidate }) {
-  const [state, action, pending] = useActionState(addContactToGroup, undefined);
+  const { toast } = useToast();
+  const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
+    const result = await addContactToGroup(prev, formData);
+    if (result && 'ok' in result) {
+      toast({ title: `${contact.name} added to the group`, variant: 'success' });
+    }
+    return result;
+  }, undefined);
 
   return (
     <li className="py-2.5">

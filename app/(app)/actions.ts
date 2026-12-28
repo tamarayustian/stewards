@@ -202,7 +202,7 @@ export async function createExpense(_prev: unknown, formData: FormData) {
     revalidatePath(`/people/${groupId}`);
   }
 
-  redirect('/dashboard');
+  return { ok: true as const };
 }
 
 export async function addFriend(formData: FormData) {
@@ -1417,7 +1417,7 @@ export async function editExpense(_prev: unknown, formData: FormData) {
     revalidatePath(`/people/${expense.groupId}`);
   }
 
-  redirect('/dashboard');
+  return { ok: true as const };
 }
 
 /** Group name and archive state show up on every ledger surface. */
@@ -1448,7 +1448,7 @@ export async function createGroup(_prev: unknown, formData: FormData) {
   });
 
   revalidatePath('/people');
-  redirect(`/people/${group.id}`);
+  return { ok: true as const, groupId: group.id };
 }
 
 export async function renameGroup(_prev: unknown, formData: FormData) {
@@ -1642,6 +1642,7 @@ export async function inviteToGroup(_prev: unknown, formData: FormData) {
 
   revalidatePath('/people');
   revalidatePath(`/people/${groupId}`);
+  return { ok: true as const };
 }
 
 /**
@@ -1658,69 +1659,75 @@ export async function addContactToGroup(_prev: unknown, formData: FormData) {
   if (!groupId) return { error: 'Group not found.' };
   if (!contactId) return { error: 'Contact not found.' };
 
-  const result = await db.$transaction(
-    async (tx) => {
-      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
-      if (!locked.ok) return locked;
-      if (!canManageGroup(locked.role)) return ownerOnly('add people');
-      if (locked.group.archivedAt) {
-        return {
-          ok: false as const,
-          error: 'This group is archived. Unarchive it to add people.',
-        };
-      }
-
-      const contact = await tx.contact.findFirst({
-        where: { ownerId: user.id, contactId, contact: { deletedAt: null } },
-        include: {
-          contact: { select: { id: true, email: true, isRegistered: true } },
-        },
-      });
-      if (!contact) {
-        return { ok: false as const, error: 'Contact not found.' };
-      }
-
-      const existingMember = await tx.groupMember.findFirst({
-        where: { groupId, userId: contactId },
-        select: { id: true },
-      });
-      if (existingMember) {
-        return { ok: false as const, error: 'Already a member of this group.' };
-      }
-
-      await tx.groupMember.create({
-        data: { groupId, userId: contactId, role: 'member' },
-      });
-
-      const target = contact.contact;
-      if (target.isRegistered && target.email) {
-        const email = target.email.trim().toLowerCase();
-        const invite = await tx.groupInvite.findFirst({
-          where: { groupId, email },
-          select: { id: true, status: true },
-        });
-        if (!invite) {
-          await tx.groupInvite.create({
-            data: {
-              groupId,
-              email,
-              inviterId: user.id,
-              status: 'joined',
-              resolvedAt: new Date(),
-            },
-          });
-        } else if (invite.status === 'pending') {
-          await tx.groupInvite.update({
-            where: { id: invite.id },
-            data: { status: 'joined', resolvedAt: new Date() },
-          });
+  let result;
+  try {
+    result = await db.$transaction(
+      async (tx) => {
+        const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+        if (!locked.ok) return locked;
+        if (!canManageGroup(locked.role)) return ownerOnly('add people');
+        if (locked.group.archivedAt) {
+          return {
+            ok: false as const,
+            error: 'This group is archived. Unarchive it to add people.',
+          };
         }
-      }
 
-      return { ok: true as const };
-    },
-    { timeout: 20_000 },
-  );
+        const contact = await tx.contact.findFirst({
+          where: { ownerId: user.id, contactId, contact: { deletedAt: null } },
+          include: {
+            contact: { select: { id: true, email: true, isRegistered: true } },
+          },
+        });
+        if (!contact) {
+          return { ok: false as const, error: 'Contact not found.' };
+        }
+
+        const existingMember = await tx.groupMember.findFirst({
+          where: { groupId, userId: contactId },
+          select: { id: true },
+        });
+        if (existingMember) {
+          return { ok: false as const, error: 'Already a member of this group.' };
+        }
+
+        await tx.groupMember.create({
+          data: { groupId, userId: contactId, role: 'member' },
+        });
+
+        const target = contact.contact;
+        if (target.isRegistered && target.email) {
+          const email = target.email.trim().toLowerCase();
+          const invite = await tx.groupInvite.findFirst({
+            where: { groupId, email },
+            select: { id: true, status: true },
+          });
+          if (!invite) {
+            await tx.groupInvite.create({
+              data: {
+                groupId,
+                email,
+                inviterId: user.id,
+                status: 'joined',
+                resolvedAt: new Date(),
+              },
+            });
+          } else if (invite.status === 'pending') {
+            await tx.groupInvite.update({
+              where: { id: invite.id },
+              data: { status: 'joined', resolvedAt: new Date() },
+            });
+          }
+        }
+
+        return { ok: true as const };
+      },
+      { timeout: 20_000 },
+    );
+  } catch (error) {
+    console.error('addContactToGroup failed', error);
+    return { error: 'Could not add that person just now. Try again.' };
+  }
   if (!result.ok) return { error: result.error };
 
   revalidateGroupPaths(groupId);

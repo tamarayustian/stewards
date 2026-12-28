@@ -1,8 +1,9 @@
 'use client';
 
-import { useFormStatus } from 'react-dom';
+import { useActionState } from 'react';
 
 import { settleAll } from '@/app/(app)/actions';
+import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
 
 interface SettleUpCardProps {
@@ -10,20 +11,15 @@ interface SettleUpCardProps {
   unsettledCount: number;
 }
 
-// `useFormStatus` must run in a child of the form, so the pending state lives
-// here. Two overlapping taps would each record a payment: the server serialises
-// them, but the disabled button keeps the common case from firing twice at all.
-function SettleAllButton() {
-  const { pending } = useFormStatus();
-
-  return (
-    <Button type="submit" variant="tang" className="w-full" disabled={pending}>
-      {pending ? 'Marking…' : 'Mark all as paid'}
-    </Button>
-  );
-}
-
 export function SettleUpCard({ youOwe, unsettledCount }: SettleUpCardProps) {
+  const { toast } = useToast();
+  // Two overlapping taps would each record a payment: the server serialises
+  // them, but the disabled button keeps the common case from firing twice at all.
+  const [, action, pending] = useActionState(async () => {
+    await settleAll();
+    toast({ title: 'Marked as paid', variant: 'success' });
+  }, undefined);
+
   return (
     <section className="border-t-2 border-cobalt px-4 py-5">
       <p className="eyebrow text-cobalt">Settlement</p>
@@ -34,8 +30,10 @@ export function SettleUpCard({ youOwe, unsettledCount }: SettleUpCardProps) {
         You owe <span className="font-medium text-ink">{youOwe}</span> across {unsettledCount}{' '}
         {unsettledCount === 1 ? 'expense' : 'expenses'}.
       </p>
-      <form action={settleAll} className="mt-4">
-        <SettleAllButton />
+      <form action={action} className="mt-4">
+        <Button type="submit" variant="tang" className="w-full" disabled={pending}>
+          {pending ? 'Marking…' : 'Mark all as paid'}
+        </Button>
       </form>
     </section>
   );

@@ -338,6 +338,7 @@ export default async function PersonDetailPage({
                                 description="Cancel this invite? The person won't be able to join the group."
                                 confirmLabel="Cancel invite"
                                 pendingLabel="Cancelling…"
+                                successMessage="Invite cancelled"
                                 cancelLabel="Keep invite"
                                 trigger={
                                   <Button
