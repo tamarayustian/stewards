@@ -135,12 +135,12 @@ export function AddExpenseForm({
   const router = useRouter();
   const { toast } = useToast();
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const [navigating, startNavigation] = useTransition();
   const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
     const result = initialExpense
