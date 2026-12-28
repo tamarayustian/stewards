@@ -1,7 +1,14 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useActionState, useEffect, useState, useSyncExternalStore } from 'react';
+import {
+  useActionState,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useTransition,
+} from 'react';
 import { X } from 'lucide-react';
 
 import { createExpense, editExpense } from '@/app/(app)/actions';
@@ -64,6 +71,7 @@ export function AddExpenseForm({
   groupMembersForEdit,
   currentUserId,
   initialExpense,
+  initialGroupId,
   homeCurrency = 'HKD',
   returnTo = '/dashboard',
 }: {
@@ -73,6 +81,7 @@ export function AddExpenseForm({
   groupMembersForEdit?: MemberOption[];
   currentUserId: string;
   initialExpense?: InitialExpense;
+  initialGroupId?: string;
   homeCurrency?: Currency;
   returnTo?: string;
 }) {
@@ -86,7 +95,7 @@ export function AddExpenseForm({
         : 'direct',
   );
   const [selectedGroupId, setSelectedGroupId] = useState<string>(
-    initialExpense?.groupId ?? groups[0]?.id ?? '',
+    initialExpense?.groupId ?? initialGroupId ?? groups[0]?.id ?? '',
   );
   const [selectedUsers, setSelectedUsers] = useState<string[]>(
     initialExpense
@@ -125,16 +134,25 @@ export function AddExpenseForm({
   const [rateLoading, setRateLoading] = useState(currency !== homeCurrency);
   const router = useRouter();
   const { toast } = useToast();
+  const alive = useRef(true);
+  useEffect(
+    () => () => {
+      alive.current = false;
+    },
+    [],
+  );
+  const [navigating, startNavigation] = useTransition();
   const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
     const result = initialExpense
       ? await editExpense(prev, formData)
       : await createExpense(prev, formData);
-    if (result && 'ok' in result) {
+    if (result && 'ok' in result && alive.current) {
       toast({ title: initialExpense ? 'Expense saved' : 'Expense added', variant: 'success' });
-      router.push('/dashboard');
+      startNavigation(() => router.push(returnTo));
     }
     return result;
   }, undefined);
+  const busy = pending || navigating;
   const friend = useAddFriend((added) => {
     setFriends((prev) => (prev.some((f) => f.id === added.id) ? prev : [...prev, added]));
     setSelectedUsers((prev) => (prev.includes(added.id) ? prev : [...prev, added.id]));
@@ -452,7 +470,12 @@ export function AddExpenseForm({
     balancePreview === null ? null : payerId === currentUserId ? 'accent' : 'destructive';
 
   return (
-    <form action={action} className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_346px] lg:items-start">
+    <form
+      action={action}
+      aria-busy={busy || undefined}
+      inert={busy}
+      className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_346px] lg:items-start"
+    >
       {initialExpense && (
         <>
           <input type="hidden" name="expenseId" value={initialExpense.id} />
@@ -864,16 +887,12 @@ export function AddExpenseForm({
           </>
         )}
 
-        <Button
-          type="submit"
-          disabled={pending || noBorrowers || diff !== 0}
-          className="mt-5 w-full"
-        >
+        <Button type="submit" disabled={busy || noBorrowers || diff !== 0} className="mt-5 w-full">
           {initialExpense
-            ? pending
+            ? busy
               ? 'Saving changes...'
               : 'Save changes'
-            : pending
+            : busy
               ? 'Splitting...'
               : 'Save expense'}
         </Button>
@@ -881,6 +900,7 @@ export function AddExpenseForm({
           type="button"
           variant="ghost"
           className="mt-2 w-full"
+          disabled={busy}
           onClick={() => router.push(returnTo)}
         >
           Cancel
