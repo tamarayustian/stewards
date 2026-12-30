@@ -68,7 +68,7 @@ const dec = (value: string | number) => new Prisma.Decimal(value);
 
 type Tx = {
   $queryRaw: ReturnType<typeof vi.fn>;
-  group: { update: ReturnType<typeof vi.fn> };
+  group: { findFirst: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
   groupMember: {
     findFirst: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
@@ -140,7 +140,10 @@ function makeTx(options: {
         deletedAt: null,
       },
     ]),
-    group: { update: vi.fn().mockResolvedValue({}) },
+    group: {
+      findFirst: vi.fn().mockResolvedValue(null),
+      update: vi.fn().mockResolvedValue({}),
+    },
     groupMember: {
       findFirst: vi.fn(async () => membershipLookups[lookup++] ?? null),
       findMany: vi.fn().mockResolvedValue([]),
@@ -236,13 +239,13 @@ describe('createGroup', () => {
 
 describe('createExpense (member retention)', () => {
   it('lets a plain member add a group expense', async () => {
-    fake.db.group.findFirst.mockResolvedValue({
-      id: GROUP,
-      members: [{ userId: VIEWER.id }, { userId: 'user-2' }],
-    });
     fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
 
     const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: 'user-2' }],
+    });
     tx.expense.create.mockResolvedValue({
       id: 'expense-1',
       groupId: GROUP,
@@ -272,13 +275,13 @@ describe('createExpense (member retention)', () => {
   });
 
   it('accepts a natural payer share as part of the exact all-shares total', async () => {
-    fake.db.group.findFirst.mockResolvedValue({
-      id: GROUP,
-      members: [{ userId: VIEWER.id }, { userId: PAYER }],
-    });
     fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
 
     const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
     tx.expense.create.mockResolvedValue({
       id: 'expense-1',
       groupId: GROUP,
@@ -316,11 +319,11 @@ describe('createExpense (member retention)', () => {
   });
 
   it('rejects a natural-share sum that does not match the total', async () => {
-    fake.db.group.findFirst.mockResolvedValue({
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
       id: GROUP,
       members: [{ userId: VIEWER.id }, { userId: PAYER }],
     });
-    useTransaction(makeTx({ role: 'member' }));
 
     await expect(
       createExpense(
@@ -336,11 +339,12 @@ describe('createExpense (member retention)', () => {
         }),
       ),
     ).resolves.toEqual({ error: 'Splits must add up to 10.00. They total 9.00.' });
-    expect(fake.db.$transaction).not.toHaveBeenCalled();
+    expect(tx.expense.create).not.toHaveBeenCalled();
   });
 
   it('rejects a group expense whose only participant is the payer', async () => {
-    fake.db.group.findFirst.mockResolvedValue({ id: GROUP, members: [{ userId: VIEWER.id }] });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({ id: GROUP, members: [{ userId: VIEWER.id }] });
 
     await expect(
       createExpense(
@@ -355,17 +359,17 @@ describe('createExpense (member retention)', () => {
         }),
       ),
     ).resolves.toEqual({ error: 'Choose at least one person to split with.' });
-    expect(fake.db.$transaction).not.toHaveBeenCalled();
+    expect(tx.expense.create).not.toHaveBeenCalled();
   });
 
   it('accepts a subset of group members as participants', async () => {
-    fake.db.group.findFirst.mockResolvedValue({
-      id: GROUP,
-      members: [{ userId: VIEWER.id }, { userId: PAYER }, { userId: 'user-3' }],
-    });
     fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
 
     const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: PAYER }, { userId: 'user-3' }],
+    });
     tx.expense.create.mockResolvedValue({
       id: 'expense-1',
       groupId: GROUP,
@@ -406,7 +410,8 @@ describe('createExpense (member retention)', () => {
   });
 
   it('rejects a group expense participant who is not a group member', async () => {
-    fake.db.group.findFirst.mockResolvedValue({
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
       id: GROUP,
       members: [{ userId: VIEWER.id }, { userId: PAYER }],
     });
@@ -426,11 +431,12 @@ describe('createExpense (member retention)', () => {
         }),
       ),
     ).resolves.toEqual({ error: 'Everyone on a group expense must be a member of the group.' });
-    expect(fake.db.$transaction).not.toHaveBeenCalled();
+    expect(tx.expense.create).not.toHaveBeenCalled();
   });
 
   it('rejects a group expense subset that excludes the payer', async () => {
-    fake.db.group.findFirst.mockResolvedValue({
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
       id: GROUP,
       members: [{ userId: VIEWER.id }, { userId: PAYER }],
     });
@@ -449,7 +455,134 @@ describe('createExpense (member retention)', () => {
         }),
       ),
     ).resolves.toEqual({ error: 'The payer must be part of this expense.' });
-    expect(fake.db.$transaction).not.toHaveBeenCalled();
+    expect(tx.expense.create).not.toHaveBeenCalled();
+  });
+
+  it('reads group members inside the transaction after the group lock', async () => {
+    fake.db.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: PAYER }, { userId: 'user-3' }],
+    });
+    tx.expense.create.mockResolvedValue({
+      id: 'expense-1',
+      groupId: GROUP,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: PAYER }, { userId: 'user-3' }],
+    });
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          groupId: GROUP,
+          amount: '10.00',
+          paidById: VIEWER.id,
+          currency: 'HKD',
+          occurredAt: '2026-01-15',
+          [`amount_${VIEWER.id}`]: '4.00',
+          [`amount_${PAYER}`]: '3.00',
+          'amount_user-3': '3.00',
+        }),
+      ),
+    ).resolves.toEqual({ ok: true });
+
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.group.findFirst.mock.invocationCallOrder[0],
+    );
+    expect(fake.db.group.findFirst).not.toHaveBeenCalled();
+    expect(tx.expense.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          splits: {
+            create: [
+              { userId: VIEWER.id, amount: dec(4) },
+              { userId: PAYER, amount: dec(3) },
+              { userId: 'user-3', amount: dec(3) },
+            ],
+          },
+        }),
+      }),
+    );
+  });
+
+  it('accepts a subset containing a member added before the lock', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: PAYER }, { userId: 'user-3' }],
+    });
+    tx.expense.create.mockResolvedValue({
+      id: 'expense-1',
+      groupId: GROUP,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: 'user-3' }],
+    });
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          groupId: GROUP,
+          amount: '10.00',
+          paidById: VIEWER.id,
+          currency: 'HKD',
+          occurredAt: '2026-01-15',
+          participantId: [VIEWER.id, 'user-3'],
+          [`amount_${VIEWER.id}`]: '4.00',
+          'amount_user-3': '6.00',
+        }),
+      ),
+    ).resolves.toEqual({ ok: true });
+
+    expect(tx.expense.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          splits: {
+            create: [
+              { userId: VIEWER.id, amount: dec(4) },
+              { userId: 'user-3', amount: dec(6) },
+            ],
+          },
+        }),
+      }),
+    );
+  });
+
+  it('rejects a non-member against the transaction member set', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      members: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          groupId: GROUP,
+          amount: '10.00',
+          paidById: VIEWER.id,
+          currency: 'HKD',
+          occurredAt: '2026-01-15',
+          participantId: [VIEWER.id, 'user-3'],
+          [`amount_${VIEWER.id}`]: '4.00',
+          'amount_user-3': '6.00',
+        }),
+      ),
+    ).resolves.toEqual({ error: 'Everyone on a group expense must be a member of the group.' });
+    expect(tx.expense.create).not.toHaveBeenCalled();
   });
 
   it('rejects a direct expense with no one else to split with', async () => {

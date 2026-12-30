@@ -41,6 +41,48 @@ function ownerOnly(action: string) {
   return { ok: false as const, error: `Only the group owner can ${action}.` };
 }
 
+function buildExpenseSplits(
+  formData: FormData,
+  participantIds: string[],
+  payerId: string,
+  totalCents: Prisma.Decimal,
+): { splits: { userId: string; amount: Prisma.Decimal }[] } | { error: string } {
+  if (!participantIds.includes(payerId)) {
+    return { error: 'The payer must be part of this expense.' };
+  }
+
+  // Natural shares include the payer's own share, but an expense still needs
+  // someone to owe the payer. Keep the no-solo compatibility rule here, before
+  // any write.
+  if (!participantIds.some((id) => id !== payerId)) {
+    return { error: 'Choose at least one person to split with.' };
+  }
+
+  // Read each participant's amount; splits must match the total exactly.
+  const splits: { userId: string; amount: Prisma.Decimal }[] = [];
+  let splitCents = new Prisma.Decimal(0);
+
+  for (const participantId of participantIds) {
+    const raw = (formData.get(`amount_${participantId}`) as string) || '';
+    const cents = new Prisma.Decimal(raw || '0').times(100).round();
+    if (cents.lt(0)) {
+      return { error: 'Splits cannot be negative.' };
+    }
+    splits.push({ userId: participantId, amount: cents.dividedBy(100) });
+    splitCents = splitCents.plus(cents);
+  }
+
+  if (!splitCents.equals(totalCents)) {
+    return {
+      error: `Splits must add up to ${totalCents.dividedBy(100).toFixed(2)}. They total ${splitCents
+        .dividedBy(100)
+        .toFixed(2)}.`,
+    };
+  }
+
+  return { splits };
+}
+
 export async function createExpense(_prev: unknown, formData: FormData) {
   const user = await getCurrentUser();
   if (!user) {
@@ -68,31 +110,9 @@ export async function createExpense(_prev: unknown, formData: FormData) {
     return { error: 'The date cannot be in the future.' };
   }
 
-  let finalParticipantIds: string[];
+  let directSplits: { userId: string; amount: Prisma.Decimal }[] = [];
 
-  if (groupId) {
-    const group = await db.group.findFirst({
-      where: { id: groupId, deletedAt: null, members: { some: { userId: user.id } } },
-      include: { members: { select: { userId: true } } },
-    });
-    if (!group) {
-      return { error: 'Group not found.' };
-    }
-    // A group expense can involve any subset of current members; legacy callers
-    // with no participantIds still split across the whole group. Archive is
-    // re-checked under the row lock in the write transaction below.
-    const memberIds = group.members.map((m) => m.userId);
-    const submittedIds = (formData.getAll('participantId') as string[]).filter(Boolean);
-    if (submittedIds.length === 0) {
-      finalParticipantIds = memberIds;
-    } else {
-      const memberSet = new Set(memberIds);
-      if (submittedIds.some((id) => !memberSet.has(id))) {
-        return { error: 'Everyone on a group expense must be a member of the group.' };
-      }
-      finalParticipantIds = memberIds.filter((id) => submittedIds.includes(id));
-    }
-  } else {
+  if (!groupId) {
     const participantIds = (formData.getAll('participantId') as string[]).filter(Boolean);
     const contactLinks = await db.contact.findMany({
       where: { ownerId: user.id, contactId: { in: participantIds } },
@@ -107,40 +127,10 @@ export async function createExpense(_prev: unknown, formData: FormData) {
       where: { id: { in: unique }, deletedAt: null },
       select: { id: true },
     });
-    finalParticipantIds = validUsers.map((u) => u.id);
-  }
-
-  if (!finalParticipantIds.includes(payerId)) {
-    return { error: 'The payer must be part of this expense.' };
-  }
-
-  // Natural shares include the payer's own share, but an expense still needs
-  // someone to owe the payer. Keep the no-solo compatibility rule here, before
-  // any write.
-  if (!finalParticipantIds.some((id) => id !== payerId)) {
-    return { error: 'Choose at least one person to split with.' };
-  }
-
-  // Read each participant's amount; splits must match the total exactly.
-  const splits: { userId: string; amount: Prisma.Decimal }[] = [];
-  let splitCents = new Prisma.Decimal(0);
-
-  for (const participantId of finalParticipantIds) {
-    const raw = (formData.get(`amount_${participantId}`) as string) || '';
-    const cents = new Prisma.Decimal(raw || '0').times(100).round();
-    if (cents.lt(0)) {
-      return { error: 'Splits cannot be negative.' };
-    }
-    splits.push({ userId: participantId, amount: cents.dividedBy(100) });
-    splitCents = splitCents.plus(cents);
-  }
-
-  if (!splitCents.equals(totalCents)) {
-    return {
-      error: `Splits must add up to ${totalCents.dividedBy(100).toFixed(2)}. They total ${splitCents
-        .dividedBy(100)
-        .toFixed(2)}.`,
-    };
+    const finalParticipantIds = validUsers.map((u) => u.id);
+    const built = buildExpenseSplits(formData, finalParticipantIds, payerId, totalCents);
+    if ('error' in built) return { error: built.error };
+    directSplits = built.splits;
   }
 
   const viewer = await db.user.findUnique({
@@ -172,6 +162,8 @@ export async function createExpense(_prev: unknown, formData: FormData) {
   // a remote pooled database, so the default 5s budget is not enough.
   const result = await db.$transaction(
     async (tx) => {
+      let splits = directSplits;
+
       if (groupId) {
         const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
         if (!locked.ok) return locked;
@@ -181,6 +173,38 @@ export async function createExpense(_prev: unknown, formData: FormData) {
             error: 'This group is archived. Unarchive it to add expenses.',
           };
         }
+
+        // Read members after the group lock so a member added before the lock is
+        // visible, and reject a participant set that only matched stale members.
+        const group = await tx.group.findFirst({
+          where: { id: groupId, deletedAt: null },
+          include: { members: { select: { userId: true } } },
+        });
+        if (!group) {
+          return { ok: false as const, error: 'Group not found.' };
+        }
+
+        // A group expense can involve any subset of current members; legacy callers
+        // with no participantIds still split across the whole group.
+        const memberIds = group.members.map((m) => m.userId);
+        const submittedIds = (formData.getAll('participantId') as string[]).filter(Boolean);
+        let finalParticipantIds: string[];
+        if (submittedIds.length === 0) {
+          finalParticipantIds = memberIds;
+        } else {
+          const memberSet = new Set(memberIds);
+          if (submittedIds.some((id) => !memberSet.has(id))) {
+            return {
+              ok: false as const,
+              error: 'Everyone on a group expense must be a member of the group.',
+            };
+          }
+          finalParticipantIds = memberIds.filter((id) => submittedIds.includes(id));
+        }
+
+        const built = buildExpenseSplits(formData, finalParticipantIds, payerId, totalCents);
+        if ('error' in built) return { ok: false as const, error: built.error };
+        splits = built.splits;
       }
 
       const expense = await tx.expense.create({
