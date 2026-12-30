@@ -1294,8 +1294,14 @@ export async function editSettlement(_prev: unknown, formData: FormData) {
 
   const amount = new Prisma.Decimal(input.amountCents).div(100);
 
-  await db.$transaction(
+  const result = await db.$transaction(
     async (tx) => {
+      if (settlement.groupId) {
+        // Serialize group-ledger edits with settleGroupTransfer/settleAll.
+        const locked = await lockGroupForWrite(tx, settlement.groupId);
+        if (!locked.ok) return { ok: false as const, error: locked.error };
+      }
+
       const updated = await tx.settlement.update({
         where: { id: settlement.id },
         data: { amount, occurredAt: input.occurredAt, note: input.note },
@@ -1315,9 +1321,11 @@ export async function editSettlement(_prev: unknown, formData: FormData) {
           after: settlementSnapshot(updated),
         },
       });
+      return { ok: true as const };
     },
     { timeout: 20_000 },
   );
+  if (!result.ok) return { error: result.error };
 
   revalidateSettlementPaths(
     [settlement.fromUserId, settlement.toUserId],
@@ -1349,8 +1357,14 @@ export async function deleteSettlement(_prev: unknown, formData: FormData) {
     return { error: 'Settlement not found.' };
   }
 
-  await db.$transaction(
+  const result = await db.$transaction(
     async (tx) => {
+      if (settlement.groupId) {
+        // Serialize group-ledger edits with settleGroupTransfer/settleAll.
+        const locked = await lockGroupForWrite(tx, settlement.groupId);
+        if (!locked.ok) return { ok: false as const, error: locked.error };
+      }
+
       const deleted = await tx.settlement.update({
         where: { id: settlement.id },
         data: { deletedAt: new Date() },
@@ -1370,9 +1384,11 @@ export async function deleteSettlement(_prev: unknown, formData: FormData) {
           after: settlementSnapshot(deleted),
         },
       });
+      return { ok: true as const };
     },
     { timeout: 20_000 },
   );
+  if (!result.ok) return { error: result.error };
 
   revalidateSettlementPaths(
     [settlement.fromUserId, settlement.toUserId],
