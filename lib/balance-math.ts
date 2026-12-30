@@ -32,6 +32,9 @@ export interface ShareRow {
   /** `splitAmount` in the viewer's home currency. */
   convertedAmount: Prisma.Decimal;
   party: Counterparty;
+  /** Set for a simplified group transfer; direct expense rows leave it unset. */
+  groupId?: string | null;
+  groupName?: string | null;
 }
 
 export interface PairSummary {
@@ -57,11 +60,27 @@ export interface PairItem {
   theirShare: number;
   convertedAmount: number;
   direction: Direction;
+  /** Set on simplified group transfer rows (not per-expense pair debt). */
+  groupId?: string | null;
+  groupName?: string | null;
 }
+
+export type PairGroupBalance = {
+  groupId: string;
+  groupName: string;
+  currency: string;
+  direction: Direction;
+  /** Native amount outstanding on the simplified transfer. */
+  amount: number;
+  /** `amount` in the viewer's home currency. */
+  convertedAmount: number;
+};
 
 export interface PairDetail {
   counterparty: Counterparty;
   items: PairItem[];
+  /** Simplified group transfers involving this pair, kept separate from direct expenses. */
+  groupBalances: PairGroupBalance[];
   amountOwedToMe: Prisma.Decimal;
   amountIOwe: Prisma.Decimal;
   net: Prisma.Decimal;
@@ -121,6 +140,7 @@ export function buildPairDetail(
       theirShare: Number(row.splitAmount),
       convertedAmount: Number(row.convertedAmount),
       direction: 'theyOweMe' as const,
+      ...(row.groupId ? { groupId: row.groupId, groupName: row.groupName ?? null } : {}),
     })),
     ...iOwe.map((row) => ({
       id: row.splitId,
@@ -133,8 +153,45 @@ export function buildPairDetail(
       theirShare: 0,
       convertedAmount: Number(row.convertedAmount),
       direction: 'iOweThem' as const,
+      ...(row.groupId ? { groupId: row.groupId, groupName: row.groupName ?? null } : {}),
     })),
   ].sort((a, b) => a.date.getTime() - b.date.getTime());
+
+  const groupBalances: PairGroupBalance[] = [
+    ...owedToMe.flatMap((row) =>
+      row.groupId
+        ? [
+            {
+              groupId: row.groupId,
+              groupName: row.groupName ?? 'Group',
+              currency: row.currency,
+              direction: 'theyOweMe' as const,
+              amount: Number(row.splitAmount),
+              convertedAmount: Number(row.convertedAmount),
+            },
+          ]
+        : [],
+    ),
+    ...iOwe.flatMap((row) =>
+      row.groupId
+        ? [
+            {
+              groupId: row.groupId,
+              groupName: row.groupName ?? 'Group',
+              currency: row.currency,
+              direction: 'iOweThem' as const,
+              amount: Number(row.splitAmount),
+              convertedAmount: Number(row.convertedAmount),
+            },
+          ]
+        : [],
+    ),
+  ].sort(
+    (a, b) =>
+      a.groupName.localeCompare(b.groupName) ||
+      a.currency.localeCompare(b.currency) ||
+      a.direction.localeCompare(b.direction),
+  );
 
   const amountOwedToMe = owedToMe.reduce(
     (sum, row) => sum.plus(row.convertedAmount),
@@ -148,6 +205,7 @@ export function buildPairDetail(
   return {
     counterparty,
     items,
+    groupBalances,
     amountOwedToMe,
     amountIOwe,
     net: amountOwedToMe.minus(amountIOwe),
@@ -174,17 +232,28 @@ export function buildWhatsAppDraft(
   const owedToMe = items.filter((item) => item.direction === 'theyOweMe');
   const total = owedToMe.reduce((sum, item) => sum + item.convertedAmount, 0);
   const count = owedToMe.length;
+  const hasGroupBalances = owedToMe.some((item) => Boolean(item.groupId));
   const lines = owedToMe.map((item) => {
     const original = formatMoney(item.theirShare, item.currency);
+    const label = item.groupId
+      ? (item.groupName ?? 'Group balance')
+      : `${formatDay(item.date)} · ${item.note ?? 'Expense'}`;
     if (item.currency === viewerCurrency) {
-      return `${formatDay(item.date)} · ${item.note ?? 'Expense'} · ${original}`;
+      return `${label} · ${original}`;
     }
     const rate = item.convertedAmount / item.theirShare;
     const converted = formatMoney(item.convertedAmount, viewerCurrency);
-    return `${formatDay(item.date)} · ${item.note ?? 'Expense'} · ${original} ≈ ${converted} (rate ${formatRate(rate)})`;
+    return `${label} · ${original} ≈ ${converted} (rate ${formatRate(rate)})`;
   });
+  const itemWord = hasGroupBalances
+    ? count === 1
+      ? 'item'
+      : 'items'
+    : count === 1
+      ? 'expense'
+      : 'expenses';
   return [
-    `Hi ${name}! Here's a quick recap of the expenses we've split — ${formatMoney(total, viewerCurrency)} across ${count} ${count === 1 ? 'expense' : 'expenses'}:`,
+    `Hi ${name}! Here's a quick recap of the ${hasGroupBalances ? 'expenses and group balances' : 'expenses'} we've split — ${formatMoney(total, viewerCurrency)} across ${count} ${itemWord}:`,
     ...lines,
     '',
     // FPS and PayMe settle in HKD, so they only ride along when every debt is HKD.

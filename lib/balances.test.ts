@@ -26,6 +26,7 @@ const fake = vi.hoisted(() => {
     users: [] as Row[],
     splits: [] as Row[],
     settlements: [] as Row[],
+    groups: [] as Row[],
   };
 
   function matches(row: Row, where: Row): boolean {
@@ -65,6 +66,21 @@ const fake = vi.hoisted(() => {
     settlement: {
       findMany: async ({ where }: { where: Row }) =>
         state.settlements.filter((settlement) => matches(settlement, where)),
+    },
+    group: {
+      findMany: async ({
+        where,
+      }: {
+        where: { deletedAt?: null; members?: { some?: { userId?: string } } };
+      }) =>
+        state.groups.filter(
+          (group) =>
+            (where.deletedAt === undefined || group.deletedAt === where.deletedAt) &&
+            (!where.members?.some?.userId ||
+              (group.members as Row[]).some(
+                (member) => member.userId === where.members?.some?.userId,
+              )),
+        ),
     },
   };
 
@@ -126,6 +142,7 @@ function seedSettlement(input: {
   currency?: string;
   occurredAt?: Date;
   deletedAt?: Date | null;
+  groupId?: string | null;
 }) {
   fake.state.settlements.push({
     fromUserId: input.fromUserId,
@@ -135,6 +152,61 @@ function seedSettlement(input: {
     occurredAt: input.occurredAt ?? new Date('2026-11-05T00:00:00Z'),
     allocations: input.allocated ? [{ amount: dec(input.allocated) }] : [],
     deletedAt: input.deletedAt ?? null,
+    groupId: input.groupId ?? null,
+  });
+}
+
+function seedGroup(input: {
+  id: string;
+  name: string;
+  memberIds: string[];
+  expenses?: {
+    amount: string;
+    paidById: string;
+    currency?: string;
+    rate?: string | null;
+    splits: { userId: string; amount: string }[];
+  }[];
+  payments?: {
+    id: string;
+    fromUserId: string;
+    toUserId: string;
+    amount: string;
+    currency?: string;
+  }[];
+}) {
+  const memberNames = new Map(fake.state.users.map((user) => [user.id, user.name]));
+  fake.state.groups.push({
+    id: input.id,
+    name: input.name,
+    archivedAt: null,
+    deletedAt: null,
+    members: input.memberIds.map((userId) => ({
+      userId,
+      user: { name: memberNames.get(userId) ?? userId },
+    })),
+    expenses: (input.expenses ?? []).map((expense) => ({
+      amount: dec(expense.amount),
+      currency: expense.currency ?? 'HKD',
+      rate: expense.rate ?? null,
+      paidById: expense.paidById,
+      createdAt: new Date('2026-11-10T00:00:00Z'),
+      deletedAt: null,
+      splits: expense.splits.map((split) => ({
+        userId: split.userId,
+        amount: dec(split.amount),
+      })),
+    })),
+    settlements: (input.payments ?? []).map((payment) => ({
+      id: payment.id,
+      fromUserId: payment.fromUserId,
+      toUserId: payment.toUserId,
+      amount: dec(payment.amount),
+      currency: payment.currency ?? 'HKD',
+      occurredAt: new Date('2026-11-11T00:00:00Z'),
+      note: null,
+      deletedAt: null,
+    })),
   });
 }
 
@@ -145,6 +217,7 @@ beforeEach(() => {
   fake.state.users.length = 0;
   fake.state.splits.length = 0;
   fake.state.settlements.length = 0;
+  fake.state.groups.length = 0;
   seedUser(VIEWER, 'Viewer', 'HKD');
   seedUser(ALEX, 'Alex', 'HKD');
   seedUser(SAM, 'Sam', 'USD');
@@ -331,5 +404,81 @@ describe('getPairDetail self shares', () => {
     seedSplit({ id: 'self', debtorId: VIEWER, payerId: VIEWER, amount: '92.01' });
 
     expect(await getPairDetail(VIEWER, ALEX)).toBeNull();
+  });
+});
+
+describe('group simplified pair balances', () => {
+  it('adds a simplified group transfer to pair balances and details', async () => {
+    seedGroup({
+      id: 'group-1',
+      name: 'tamchelgel',
+      memberIds: [VIEWER, ALEX, SAM],
+      expenses: [
+        {
+          amount: '300.00',
+          paidById: ALEX,
+          splits: [
+            { userId: VIEWER, amount: '100.00' },
+            { userId: ALEX, amount: '100.00' },
+            { userId: SAM, amount: '100.00' },
+          ],
+        },
+      ],
+    });
+
+    const pairs = await getPairBalances(VIEWER);
+    const alexPair = pairs.find((pair) => pair.counterparty.id === ALEX);
+    expect(alexPair?.amountIOwe.toFixed(2)).toBe('100.00');
+    expect(alexPair?.iOweCount).toBe(1);
+
+    const detail = await getPairDetail(VIEWER, ALEX);
+    expect(detail).not.toBeNull();
+    expect(detail!.net.toFixed(2)).toBe('-100.00');
+    expect(detail!.groupBalances).toEqual([
+      {
+        groupId: 'group-1',
+        groupName: 'tamchelgel',
+        currency: 'HKD',
+        direction: 'iOweThem',
+        amount: 100,
+        convertedAmount: 100,
+      },
+    ]);
+    // The direct ledger stays direct-only; the group row lives beside it.
+    expect(detail!.ledger.openRows).toEqual([]);
+    expect(detail!.items.some((item) => item.groupId === 'group-1')).toBe(true);
+  });
+
+  it('drops the group balance once a group payment squares it', async () => {
+    seedGroup({
+      id: 'group-1',
+      name: 'tamchelgel',
+      memberIds: [VIEWER, ALEX],
+      expenses: [
+        {
+          amount: '100.00',
+          paidById: ALEX,
+          splits: [
+            { userId: VIEWER, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+      payments: [{ id: 'gp-1', fromUserId: VIEWER, toUserId: ALEX, amount: '50.00' }],
+    });
+
+    expect(await getPairBalances(VIEWER)).toEqual([]);
+    expect(await getPairDetail(VIEWER, ALEX)).toBeNull();
+  });
+
+  it('does not include group payments as pair credit', async () => {
+    seedSettlement({
+      fromUserId: VIEWER,
+      toUserId: ALEX,
+      amount: '50.00',
+      groupId: 'group-1',
+    });
+
+    expect(await loadPairCredits(VIEWER, ALEX)).toEqual([]);
   });
 });

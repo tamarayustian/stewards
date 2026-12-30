@@ -7,9 +7,11 @@ import {
   type PairSummary,
   type ShareRow,
 } from '@/lib/balance-math';
+import { toViewerCurrency } from '@/lib/currency-convert';
 import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
+import { loadGroupLedgersForUser, type GroupLedgerData } from '@/lib/group-ledger-queries';
 import {
   hasOutstandingShare,
   outstandingDecimal,
@@ -26,7 +28,7 @@ export type { PairCredit };
 
 const activeExpenseWhere = {
   deletedAt: null,
-  OR: [{ groupId: null }, { group: { deletedAt: null } }],
+  groupId: null,
 } satisfies Prisma.ExpenseWhereInput;
 
 const owedToMeSelect = {
@@ -123,10 +125,87 @@ interface PairRows {
   iOweRows: ShareRow[];
 }
 
-// Three queries in one round trip: the viewer's home currency plus every
-// unsettled split in both directions.
+type GroupPairRows = { owedToMeRows: ShareRow[]; iOweRows: ShareRow[] };
+
+// Simplified group transfers are pair balances too: a viewer's group plan row
+// becomes a synthetic share row for the other member in that row. Direct and
+// group rows are merged only for display; the group ledger stays the source.
+function groupPlanShareRows(
+  ledgers: readonly GroupLedgerData[],
+  viewerId: string,
+  viewerCurrency: Currency,
+  counterparties: ReadonlyMap<string, Counterparty>,
+  onlyOtherId?: string,
+): GroupPairRows {
+  const owedToMeRows: ShareRow[] = [];
+  const iOweRows: ShareRow[] = [];
+
+  for (const group of ledgers) {
+    for (const row of group.ledger.plan) {
+      if (row.debtorId !== viewerId && row.creditorId !== viewerId) continue;
+      const otherId = row.debtorId === viewerId ? row.creditorId : row.debtorId;
+      if (onlyOtherId && otherId !== onlyOtherId) continue;
+
+      const party = counterparties.get(otherId) ?? {
+        id: otherId,
+        name: group.names.get(otherId) ?? 'Unknown member',
+        phone: null,
+        isRegistered: false,
+      };
+      const nativeAmount = new Prisma.Decimal(row.amountCents).div(100);
+      const converted = toViewerCurrency(
+        nativeAmount,
+        row.currency,
+        group.ledger.rates.get(row.currency) ?? null,
+        viewerCurrency,
+      );
+      const shareRow: ShareRow = {
+        splitId: `group:${group.id}:${row.debtorId}:${row.creditorId}:${row.currency}`,
+        expenseId: '',
+        date: new Date(0),
+        note: group.name,
+        amount: nativeAmount,
+        currency: row.currency,
+        splitAmount: nativeAmount,
+        convertedAmount: converted,
+        party,
+        groupId: group.id,
+        groupName: group.name,
+      };
+      if (row.creditorId === viewerId) owedToMeRows.push(shareRow);
+      else iOweRows.push(shareRow);
+    }
+  }
+
+  return { owedToMeRows, iOweRows };
+}
+
+async function loadGroupPairRows(
+  userId: string,
+  viewerCurrency: Currency,
+  ledgers: readonly GroupLedgerData[],
+): Promise<GroupPairRows> {
+  const ids = new Set<string>();
+  for (const group of ledgers) {
+    for (const row of group.ledger.plan) {
+      if (row.debtorId === userId) ids.add(row.creditorId);
+      else if (row.creditorId === userId) ids.add(row.debtorId);
+    }
+  }
+  if (ids.size === 0) return { owedToMeRows: [], iOweRows: [] };
+
+  const users = await db.user.findMany({
+    where: { id: { in: [...ids] } },
+    select: { id: true, name: true, phone: true, isRegistered: true },
+  });
+  const counterparties = new Map<string, Counterparty>(users.map((user) => [user.id, user]));
+  return groupPlanShareRows(ledgers, userId, viewerCurrency, counterparties);
+}
+
+// Home currency + every direct unsettled split in both directions + the
+// simplified group ledgers. Group counterparties are enriched in one batch.
 async function loadPairRows(userId: string): Promise<PairRows> {
-  const [viewer, owedToMe, iOwe] = await Promise.all([
+  const [viewer, owedToMe, iOwe, groupLedgers] = await Promise.all([
     db.user.findUnique({ where: { id: userId }, select: { currency: true } }),
     db.expenseSplit.findMany({
       where: {
@@ -144,19 +223,24 @@ async function loadPairRows(userId: string): Promise<PairRows> {
       },
       select: iOweSelect,
     }),
+    loadGroupLedgersForUser(userId),
   ]);
 
   const viewerCurrency = (viewer?.currency ?? 'HKD') as Currency;
+  // A zero-outstanding row is not a balance: the share is closed even if a
+  // later rebuild has not cleared its `settledAt` yet.
+  const directOwedToMeRows = owedToMe
+    .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
+    .map((split) => toOwedToMeRow(split, viewerCurrency));
+  const directIOweRows = iOwe
+    .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
+    .map((split) => toIOweRow(split, viewerCurrency));
+  const groupRows = await loadGroupPairRows(userId, viewerCurrency, groupLedgers);
+
   return {
     viewerCurrency,
-    // A zero-outstanding row is not a balance: the share is closed even if a
-    // later rebuild has not cleared its `settledAt` yet.
-    owedToMeRows: owedToMe
-      .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
-      .map((split) => toOwedToMeRow(split, viewerCurrency)),
-    iOweRows: iOwe
-      .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
-      .map((split) => toIOweRow(split, viewerCurrency)),
+    owedToMeRows: [...directOwedToMeRows, ...groupRows.owedToMeRows],
+    iOweRows: [...directIOweRows, ...groupRows.iOweRows],
   };
 }
 
@@ -234,6 +318,7 @@ export function loadPairCredits(userId: string, otherUserId?: string) {
   return db.settlement.findMany({
     where: {
       deletedAt: null,
+      groupId: null,
       OR: otherUserId
         ? [
             { fromUserId: userId, toUserId: otherUserId },
@@ -396,7 +481,7 @@ export async function getPairDetail(
 ): Promise<PersonPairDetail | null> {
   // All five reads are independent — keep them in one round trip instead of
   // serialising the viewer-currency lookup in front of the split queries.
-  const [viewer, owedToMe, iOwe, counterpartyRow, settlements] = await Promise.all([
+  const [viewer, owedToMe, iOwe, counterpartyRow, settlements, groupLedgers] = await Promise.all([
     db.user.findUnique({ where: { id: userId }, select: { currency: true } }),
     db.expenseSplit.findMany({
       where: {
@@ -417,6 +502,7 @@ export async function getPairDetail(
       select: { name: true, phone: true, isRegistered: true },
     }),
     loadPairCredits(userId, otherUserId),
+    loadGroupLedgersForUser(userId),
   ]);
 
   const viewerCurrency = (viewer?.currency ?? 'HKD') as Currency;
@@ -439,6 +525,18 @@ export async function getPairDetail(
     ledgerExpenses.push(ledger);
     if (shareRow) iOweRows.push(shareRow);
   }
+
+  // Simplified group transfers between this pair count toward the headline and
+  // the group breakdown, but stay out of the direct expense ledger below.
+  const groupRows = groupPlanShareRows(
+    groupLedgers,
+    userId,
+    viewerCurrency,
+    new Map([[otherUserId, counterparty]]),
+    otherUserId,
+  );
+  owedToMeRows.push(...groupRows.owedToMeRows);
+  iOweRows.push(...groupRows.iOweRows);
 
   // Every share closed at zero leaves this pair with nothing to show, unless a
   // payment is still holding credit no share could absorb: that money must stay
