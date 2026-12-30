@@ -103,12 +103,12 @@ export default async function GroupsPage() {
             label: 'They owe you',
             tone: 'hot',
             value: <Money amount={balances.youAreOwed} currency={currency} />,
-            detail: 'Across every open share',
+            detail: 'Across direct shares + simplified groups',
           },
           {
             label: 'You owe',
             value: <Money amount={balances.youOwe} currency={currency} />,
-            detail: 'What you still have to send',
+            detail: 'Direct + simplified group transfers',
           },
         ]}
       />
@@ -140,8 +140,8 @@ export default async function GroupsPage() {
                         <span>
                           {group.memberCount} {group.memberCount === 1 ? 'member' : 'members'}
                           {' · '}
-                          {group.unsettledCount > 0
-                            ? `${group.unsettledCount} unsettled`
+                          {group.openTransferCount > 0
+                            ? `${group.openTransferCount} open transfer${group.openTransferCount === 1 ? '' : 's'}`
                             : 'All square'}
                         </span>
                         {group.archived && <StatePill tone="settled">Archived</StatePill>}
@@ -156,12 +156,12 @@ export default async function GroupsPage() {
                       </Link>
                       {group.viewerRole === 'owner' ? (
                         <>
-                          {group.unsettledCount > 0 && (
+                          {group.openTransferCount > 0 && (
                             <span
                               className="hidden text-[10.5px] text-ink-muted sm:inline"
-                              title="Settle all expenses before deleting this group."
+                              title="Settle up before deleting this group."
                             >
-                              Settle all expenses before deleting this group.
+                              Settle up before deleting this group.
                             </span>
                           )}
                           <ConfirmAction
@@ -176,13 +176,13 @@ export default async function GroupsPage() {
                               <Button
                                 variant="destructive"
                                 size="sm"
-                                disabled={group.unsettledCount > 0 || group.archived}
-                                aria-disabled={group.unsettledCount > 0 || group.archived}
+                                disabled={group.openTransferCount > 0 || group.archived}
+                                aria-disabled={group.openTransferCount > 0 || group.archived}
                                 title={
                                   group.archived
                                     ? 'Unarchive this group to delete it.'
-                                    : group.unsettledCount > 0
-                                      ? 'Settle all expenses before deleting this group.'
+                                    : group.openTransferCount > 0
+                                      ? 'Settle up before deleting this group.'
                                       : undefined
                                 }
                               >
@@ -289,6 +289,10 @@ export default async function GroupsPage() {
                     </div>
                   );
                 })}
+                <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
+                  Pair totals include simplified group balances. Direct credits stay separate and
+                  direct expenses keep per-share settlement controls.
+                </p>
               </div>
             ) : (
               <div className="border-b border-line px-4 py-10 text-center">

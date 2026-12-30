@@ -8,7 +8,9 @@ import { ConfirmAction } from '@/components/confirm-action';
 import { CounterpartyActions } from '@/components/counterparty-actions';
 import { FirstRun } from '@/components/first-run';
 import { GroupArchiveForm, GroupSettings } from '@/components/group-settings';
+import { GroupPayments } from '@/components/group-payments';
 import { GroupSettlementPlan } from '@/components/group-settlement-plan';
+import { MarkGroupTransferButton } from '@/components/group-transfer-button';
 import { InviteMemberForm } from '@/components/invite-member-form';
 import { MarkRemindersReadButton } from '@/components/mark-reminders-read-button';
 import { Money } from '@/components/money';
@@ -23,20 +25,11 @@ import { initials } from '@/lib/avatars';
 import { getPairDetail } from '@/lib/balances';
 import db from '@/lib/db';
 import { formatExpenseDate } from '@/lib/expense-date';
-import { getActivity, getGroup, listContacts, type ActivityFilter } from '@/lib/expenses';
+import { getActivity, getGroup, listContacts } from '@/lib/expenses';
 import { GroupContactPicker } from '@/components/group-contact-picker';
 
-export default async function PersonDetailPage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ id: string }>;
-  searchParams: Promise<{ filter?: string }>;
-}) {
+export default async function PersonDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { filter } = await searchParams;
-  const activeFilter: ActivityFilter =
-    filter === 'owe' || filter === 'owed' || filter === 'paid' ? filter : 'all';
 
   const user = await getCurrentUser();
 
@@ -47,10 +40,13 @@ export default async function PersonDetailPage({
   const group = await getGroup(id, user.id);
 
   if (group) {
-    const activity = await getActivity(user.id, activeFilter, 50, id);
+    // Group simplification is net-based, so per-expense owe/owed filters do not
+    // apply; the group page always shows its full expense history.
+    const activity = await getActivity(user.id, 'all', 50, id);
     const balances = group.balances;
     const isArchived = group.archivedAt !== null;
     const memberIds = new Set(group.members.map((member) => member.id));
+    const memberNames = new Map(group.members.map((member) => [member.id, member.name]));
     const invitedEmails = new Set(group.invites.map((invite) => invite.email.toLowerCase()));
     const addableContacts =
       group.viewerRole === 'owner' && !isArchived
@@ -86,7 +82,11 @@ export default async function PersonDetailPage({
             <PageHead
               eyebrow={`Group · ${group.name}${isArchived ? ' · archived' : ''}`}
               title={group.name}
-              sub={`${group.members.length} member${group.members.length === 1 ? '' : 's'} · ${group.unsettledCount} unsettled expense${group.unsettledCount === 1 ? '' : 's'}`}
+              sub={`${group.members.length} member${group.members.length === 1 ? '' : 's'} · ${
+                group.openTransferCount > 0
+                  ? `${group.openTransferCount} open transfer${group.openTransferCount === 1 ? '' : 's'}`
+                  : 'All square'
+              }`}
               actions={
                 <>
                   {group.viewerRole === 'owner' && (
@@ -147,23 +147,36 @@ export default async function PersonDetailPage({
           )}
         </div>
 
+        <div className="flex items-start gap-2.5 border border-dashed border-line-strong bg-soft/40 px-4 py-3">
+          <span aria-hidden className="text-[12px] text-cobalt">
+            §
+          </span>
+          <p className="max-w-[70ch] text-[12px] leading-relaxed text-body">
+            <span className="font-semibold text-ink">
+              Balances are simplified across this group.
+            </span>{' '}
+            We reduce who pays whom to fewer transfers and never change anyone&apos;s total group
+            balance. Original expense shares stay as recorded.
+          </p>
+        </div>
+
         <BalanceStrip
           items={[
             {
               label: 'Group total',
               value: <Money amount={balances.total} currency={group.viewerCurrency} />,
-              detail: 'Every expense on the tab',
+              detail: 'Every active expense',
             },
             {
               label: 'Owed to you',
               value: <Money amount={balances.owedToViewer} currency={group.viewerCurrency} />,
-              detail: 'Across open shares',
-              tone: 'hot',
+              detail: 'From the simplified plan',
             },
             {
               label: 'You owe',
               value: <Money amount={balances.viewerOwes} currency={group.viewerCurrency} />,
-              detail: 'What you still have to send',
+              detail: 'From the simplified plan',
+              tone: 'hot',
             },
           ]}
         />
@@ -175,7 +188,7 @@ export default async function PersonDetailPage({
               <div className="hidden grid-cols-[minmax(0,1fr)_100px_140px] gap-3 border-b border-line py-2 sm:grid">
                 <span className="eyebrow">Person</span>
                 <span className="eyebrow">Role</span>
-                <span className="eyebrow text-right">Net</span>
+                <span className="eyebrow text-right">Net position</span>
               </div>
               {group.members.map((member) => {
                 const net = balances.memberNets.get(member.id);
@@ -220,6 +233,9 @@ export default async function PersonDetailPage({
                   </div>
                 );
               })}
+              <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
+                Positive means the group owes this member; negative means they owe the group.
+              </p>
             </section>
 
             <section>
@@ -258,8 +274,9 @@ export default async function PersonDetailPage({
               ) : (
                 <ActivityFeed
                   items={activity}
-                  filter={activeFilter}
+                  filter="all"
                   variant="group"
+                  showFilters={false}
                   readOnly={isArchived}
                 />
               )}
@@ -267,7 +284,9 @@ export default async function PersonDetailPage({
           </div>
 
           <aside className="flex flex-col gap-8">
-            <GroupSettlementPlan rows={group.plan} />
+            <GroupSettlementPlan rows={group.plan} groupId={group.id} viewerId={user.id} />
+
+            <GroupPayments payments={group.payments} names={memberNames} viewerId={user.id} />
 
             <section className="border-t-2 border-ink pt-3">
               <h2 className="eyebrow text-cobalt">The group</h2>
@@ -277,8 +296,8 @@ export default async function PersonDetailPage({
                   <dd className="num text-[13px]">{group.members.length}</dd>
                 </div>
                 <div className="flex items-baseline justify-between py-2">
-                  <dt className="text-[11px] text-ink-muted">Open expenses</dt>
-                  <dd className="num text-[13px]">{group.unsettledCount}</dd>
+                  <dt className="text-[11px] text-ink-muted">Open transfers</dt>
+                  <dd className="num text-[13px]">{group.openTransferCount}</dd>
                 </div>
                 <div className="flex items-baseline justify-between py-2">
                   <dt className="text-[11px] text-ink-muted">Currency</dt>
@@ -412,7 +431,7 @@ export default async function PersonDetailPage({
 
         <div className="mt-4">
           <PageHead
-            eyebrow="Direct · member"
+            eyebrow="Direct + groups · member"
             title={counterparty.name}
             sub={firstShared ? `Since ${formatExpenseDate(firstShared)}` : undefined}
             actions={
@@ -454,7 +473,7 @@ export default async function PersonDetailPage({
               {
                 label: position,
                 value: <Money amount={detail.net.abs()} currency={userCurrency} />,
-                detail: `${detail.items.length} open ${detail.items.length === 1 ? 'share' : 'shares'}`,
+                detail: `${detail.items.length} open ${detail.items.length === 1 ? 'item' : 'items'}`,
                 tone: detail.net.lt(0) ? 'hot' : 'default',
               },
               {
@@ -473,14 +492,95 @@ export default async function PersonDetailPage({
           />
         </div>
 
-        <div className="mt-8">
-          <PersonLedgerView
-            ledger={detail.ledger}
-            counterpartyId={counterparty.id}
-            counterpartyName={counterparty.name}
-            viewerCurrency={userCurrency}
+        {detail.groupBalances.length > 0 && (
+          <section className="mt-8">
+            <SectionLine title="From groups" meta={`${detail.groupBalances.length} simplified`} />
+            <div className="mt-3 space-y-3">
+              {detail.groupBalances.map((row) => {
+                const theyOweMe = row.direction === 'theyOweMe';
+                const debtorId = theyOweMe ? counterparty.id : user.id;
+                const creditorId = theyOweMe ? user.id : counterparty.id;
+                return (
+                  <div
+                    key={`${row.groupId}-${row.currency}-${row.direction}`}
+                    className="border border-line bg-paper px-4 py-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <Link
+                          href={`/people/${row.groupId}`}
+                          className="font-heading text-[15px] font-bold tracking-[-0.02em] underline decoration-line-strong underline-offset-4 hover:opacity-70"
+                        >
+                          {row.groupName}
+                        </Link>
+                        <p className="mt-1 text-[12px] text-body">
+                          {theyOweMe
+                            ? `${counterparty.name} owes you via the simplified group plan.`
+                            : `You owe ${counterparty.name} via the simplified group plan.`}
+                        </p>
+                      </div>
+                      <StatePill tone="pending">Group</StatePill>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+                      <p className="text-[13px]">
+                        <span className="font-medium">{theyOweMe ? counterparty.name : 'You'}</span>{' '}
+                        <span aria-hidden className="text-ink-muted">
+                          →
+                        </span>{' '}
+                        <span className="font-medium">{theyOweMe ? 'You' : counterparty.name}</span>
+                        <span className="ml-2">
+                          <Money amount={row.amount} currency={row.currency} />
+                        </span>
+                        <span className="ml-1.5 font-mono text-[9px] tracking-[0.08em] text-ink-muted uppercase">
+                          {row.currency}
+                        </span>
+                      </p>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <Link
+                          href={`/people/${row.groupId}`}
+                          className="text-[10px] font-medium tracking-[0.12em] text-cobalt uppercase underline-offset-4 hover:underline"
+                        >
+                          Open group →
+                        </Link>
+                        <MarkGroupTransferButton
+                          groupId={row.groupId}
+                          debtorId={debtorId}
+                          creditorId={creditorId}
+                          currency={row.currency}
+                          label={theyOweMe ? 'Mark received' : 'Mark paid'}
+                          title={
+                            theyOweMe
+                              ? 'Mark this group transfer as received'
+                              : 'Mark this group transfer as paid'
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
+              These transfers come from each group&apos;s simplified plan. Group expenses are not
+              settled separately.
+            </p>
+          </section>
+        )}
+
+        <section className="mt-8">
+          <SectionLine
+            title="Direct expenses"
+            meta={`${detail.ledger.openRows.length} open · ${detail.ledger.closedRows.length} settled`}
           />
-        </div>
+          <div className="mt-3">
+            <PersonLedgerView
+              ledger={detail.ledger}
+              counterpartyId={counterparty.id}
+              counterpartyName={counterparty.name}
+              viewerCurrency={userCurrency}
+            />
+          </div>
+        </section>
       </div>
     );
   }

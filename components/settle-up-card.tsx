@@ -27,8 +27,8 @@ export function SettleUpCard({ youOwe, unsettledCount }: SettleUpCardProps) {
         Clear the table.
       </h2>
       <p className="mt-1.5 text-[13px] leading-relaxed text-body">
-        You owe <span className="font-medium text-ink">{youOwe}</span> across {unsettledCount}{' '}
-        {unsettledCount === 1 ? 'expense' : 'expenses'}.
+        You owe <span className="font-medium text-ink">{youOwe}</span> across {unsettledCount} open{' '}
+        {unsettledCount === 1 ? 'item' : 'items'}.
       </p>
       <form action={action} className="mt-4">
         <Button type="submit" variant="tang" className="w-full" disabled={pending}>

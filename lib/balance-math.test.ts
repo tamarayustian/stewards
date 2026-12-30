@@ -228,6 +228,29 @@ describe('buildWhatsAppDraft', () => {
     ];
     expect(buildWhatsAppDraft('Alex', items, 'https://stewards.app')).toContain('20 Nov · Lunch');
   });
+
+  it('renders simplified group balances as their own line and wording', () => {
+    const groupItems: PairItem[] = [
+      {
+        id: 'group:g1:me:you:HKD',
+        expenseId: '',
+        date: new Date(0),
+        note: 'tamchelgel',
+        amount: 120,
+        currency: 'HKD',
+        myShare: 0,
+        theirShare: 120,
+        convertedAmount: 120,
+        direction: 'theyOweMe',
+        groupId: 'g1',
+        groupName: 'tamchelgel',
+      },
+    ];
+    const draft = buildWhatsAppDraft('Chelsea', groupItems, 'https://stewards.app');
+    expect(draft.split('\n')[0]).toContain('expenses and group balances');
+    expect(draft.split('\n')[0]).toContain('across 1 item');
+    expect(draft).toContain('tamchelgel · HK$120.00');
+  });
 });
 
 describe('computePairSummaries with convertedAmount', () => {

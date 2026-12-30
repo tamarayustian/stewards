@@ -105,6 +105,10 @@ export function BalanceList({
                 );
               })}
             </ul>
+            <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
+              Pair totals include simplified group balances. Direct credits stay separate and direct
+              expenses keep per-share settlement controls.
+            </p>
           </>
         )}
       </SectionLine>

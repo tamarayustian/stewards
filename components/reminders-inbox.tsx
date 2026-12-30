@@ -28,7 +28,7 @@ export function RemindersInbox({
                 <span className="font-medium text-ink">{reminder.fromName}</span>{' '}
                 <span className="text-body">
                   reminded you about <Money amount={reminder.amountOwed} currency={userCurrency} />{' '}
-                  across {reminder.iOweCount} {reminder.iOweCount === 1 ? 'expense' : 'expenses'}.
+                  across {reminder.iOweCount} open {reminder.iOweCount === 1 ? 'item' : 'items'}.
                 </span>
               </p>
               {!reminder.readAt && <p className="eyebrow mt-1 text-cobalt">Unread</p>}

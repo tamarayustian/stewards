@@ -15,8 +15,8 @@ export function RemindCard({ youAreOwed, owedCount }: RemindCardProps) {
         Send a nudge.
       </h2>
       <p className="mt-1.5 text-[13px] leading-relaxed text-body">
-        <span className="font-medium text-ink">{youAreOwed}</span> owed to you across {owedCount}{' '}
-        {owedCount === 1 ? 'expense' : 'expenses'}.
+        <span className="font-medium text-ink">{youAreOwed}</span> owed to you from {owedCount}{' '}
+        {owedCount === 1 ? 'person' : 'people'}.
       </p>
       <Button
         nativeButton={false}

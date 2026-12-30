@@ -96,16 +96,30 @@ export function ActivityFeed({
           </div>
 
           {rows.map(({ item, actions }, index) => {
+            const isGroup = item.groupId !== null;
             const amount = item.isPayer
               ? item.amount
               : item.unsettled
                 ? item.myShare
                 : item.shareAmount;
-            const tone = !item.unsettled
-              ? 'settled'
-              : item.isPayer && item.hasSettled
-                ? 'part'
-                : 'open';
+            const tone = isGroup
+              ? item.groupOpen
+                ? 'pending'
+                : 'settled'
+              : !item.unsettled
+                ? 'settled'
+                : item.isPayer && item.hasSettled
+                  ? 'part'
+                  : 'open';
+            const stateLabel = isGroup
+              ? item.groupOpen
+                ? 'Group'
+                : 'Settled'
+              : tone === 'settled'
+                ? 'Settled'
+                : tone === 'part'
+                  ? 'Part paid'
+                  : 'Open';
 
             return (
               <div
@@ -183,7 +197,7 @@ export function ActivityFeed({
                   tone={tone}
                   className="col-start-2 justify-self-end min-[1240px]:col-start-auto min-[1240px]:justify-self-start"
                 >
-                  {tone === 'settled' ? 'Settled' : tone === 'part' ? 'Part paid' : 'Open'}
+                  {stateLabel}
                 </StatePill>
 
                 {hasActivityRowActions(actions) && (

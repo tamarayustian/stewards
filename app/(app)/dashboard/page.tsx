@@ -98,12 +98,12 @@ export default async function DashboardPage({
                 label: 'To collect',
                 tone: 'hot',
                 value: <Money amount={balances.youAreOwed} currency={userCurrency} />,
-                detail: `across ${balances.owedCount} ${balances.owedCount === 1 ? 'expense' : 'expenses'}`,
+                detail: `from ${balances.owedCount} ${balances.owedCount === 1 ? 'person' : 'people'}`,
               },
               {
                 label: 'You owe',
                 value: <Money amount={balances.youOwe} currency={userCurrency} />,
-                detail: `across ${balances.unsettledCount} ${balances.unsettledCount === 1 ? 'expense' : 'expenses'}`,
+                detail: `across ${balances.unsettledCount} open ${balances.unsettledCount === 1 ? 'item' : 'items'}`,
               },
               {
                 label: 'Net position',
