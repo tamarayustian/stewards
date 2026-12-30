@@ -125,13 +125,17 @@ export function nextSettledAt(input: {
   return input.current ?? input.now;
 }
 
+// Only direct expenses enter the pair ledger. Group expenses are pooled in
+// the group ledger (see lib/group-ledger) and never carry pair projections or
+// allocations.
 const activeExpenseWhere = {
   deletedAt: null,
-  OR: [{ groupId: null }, { group: { deletedAt: null } }],
+  groupId: null,
 } satisfies Prisma.ExpenseWhereInput;
 
 const inactiveExpenseWhere = {
-  OR: [{ deletedAt: { not: null } }, { group: { deletedAt: { not: null } } }],
+  deletedAt: { not: null },
+  groupId: null,
 } satisfies Prisma.ExpenseWhereInput;
 
 const pairSplitSelect = {
@@ -232,8 +236,10 @@ export async function rebuildPairAllocations(
     }),
     tx.settlement.findMany({
       where: {
-        // Soft-deleted settlements are loaded too, so the rebuild can clear the
-        // allocations they left behind. Only active rows feed the engine below.
+        // Group settlements are face-value group-ledger payments, never pair
+        // allocations. Soft-deleted direct settlements are loaded too, so the
+        // rebuild can clear the allocations they left behind.
+        groupId: null,
         OR: [
           { fromUserId: userAId, toUserId: userBId },
           { fromUserId: userBId, toUserId: userAId },

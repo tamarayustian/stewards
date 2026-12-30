@@ -12,11 +12,13 @@ import { settlementPairKey } from '@/lib/settlements';
  * shape *and* its new one: the old pair must be rebuilt too, or it keeps a
  * phantom debt that nothing points at any more.
  *
- * Pure and client-safe: no Prisma import, ids only.
+ * Group expenses are pooled into the group ledger, never allocated to pairs;
+ * they produce no pair rebuilds. Pure and client-safe: no Prisma import, ids only.
  */
 
 export type ExpensePairSource = {
   paidById: string;
+  groupId?: string | null;
   splits: { userId: string }[];
 };
 
@@ -30,8 +32,9 @@ function collect(expense: ExpensePairSource, seen: Set<string>, out: string[][])
   }
 }
 
-/** One pair per distinct counterparty, payer first, in split order. */
+/** One pair per distinct counterparty, payer first, in split order. Group expenses yield none. */
 export function affectedPairsForExpense(expense: ExpensePairSource): string[][] {
+  if (expense.groupId) return [];
   const out: string[][] = [];
   collect(expense, new Set(), out);
   return out;

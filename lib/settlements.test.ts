@@ -4,6 +4,7 @@ import type { Prisma } from '@/lib/generated/prisma/client';
 import {
   nextSettledAt,
   pairSettlementSelect,
+  rebuildPairAllocations,
   resetPayerSelfSplit,
   settlementPairKey,
   toAllocationPayment,
@@ -304,5 +305,57 @@ describe('resetPayerSelfSplit', () => {
 
     expect(tx.settlementAllocation.deleteMany).not.toHaveBeenCalled();
     expect(tx.expenseSplit.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('rebuildPairAllocations scope', () => {
+  it('reads and writes only direct expenses and direct settlements', async () => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      expenseSplit: {
+        findMany: vi.fn().mockResolvedValue([]),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      settlement: { findMany: vi.fn().mockResolvedValue([]) },
+      settlementAllocation: {
+        deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
+        createMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    } as unknown as Prisma.TransactionClient;
+
+    await rebuildPairAllocations(tx, 'a', 'b');
+
+    expect(tx.expenseSplit.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            { userId: 'a', expense: { deletedAt: null, groupId: null, paidById: 'b' } },
+            { userId: 'b', expense: { deletedAt: null, groupId: null, paidById: 'a' } },
+          ],
+        }),
+      }),
+    );
+    expect(tx.settlement.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          groupId: null,
+          OR: [
+            { fromUserId: 'a', toUserId: 'b' },
+            { fromUserId: 'b', toUserId: 'a' },
+          ],
+        }),
+      }),
+    );
+    expect(tx.expenseSplit.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            { userId: 'a', expense: { deletedAt: { not: null }, groupId: null, paidById: 'b' } },
+            { userId: 'b', expense: { deletedAt: { not: null }, groupId: null, paidById: 'a' } },
+          ],
+        }),
+      }),
+    );
   });
 });

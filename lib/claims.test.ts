@@ -209,6 +209,15 @@ describe('settlementRepointPairs', () => {
   it('returns nothing when no payment was repointed', () => {
     expect(settlementRepointPairs([{ kind: 'keep', id: 's1' }])).toEqual([]);
   });
+
+  it('skips group payments: they move the group ledger, not a pair rebuild', () => {
+    expect(
+      settlementRepointPairs([
+        { kind: 'repoint', id: 's1', fromUserId: 'target', toUserId: 'tam' },
+        { kind: 'repoint', id: 'g1', fromUserId: 'target', toUserId: 'sam', groupId: 'group-1' },
+      ]),
+    ).toEqual([['target', 'tam']]);
+  });
 });
 
 describe('lockAndPlanClaimSelfShareNormalizations', () => {

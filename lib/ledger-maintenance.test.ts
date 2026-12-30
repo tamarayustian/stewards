@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import {
   BACKFILL_NOTE,
+  allocationScopeViolations,
   allocationViolations,
   backfillBlockerMessage,
   backfillRequestId,
+  groupSettlementViolations,
+  groupSplitViolations,
   ledgerPairs,
   planBackfill,
   selfShareViolations,
@@ -108,6 +111,13 @@ describe('planBackfill', () => {
 
     expect(candidates).toEqual([]);
     expect(skipped).toEqual([{ splitId: 'split-1', reason: 'inactive-expense' }]);
+  });
+
+  it('skips a group expense split: group ledgers have no synthetic pair payments', () => {
+    const { candidates, skipped } = planBackfill([split({ groupExpense: true })], new Set());
+
+    expect(candidates).toEqual([]);
+    expect(skipped).toEqual([{ splitId: 'split-1', reason: 'group-expense' }]);
   });
 
   it('orders candidates by settlement date, then split id', () => {
@@ -397,5 +407,111 @@ describe('allocationViolations', () => {
         [allocation({ deleted: true, settlementCurrency: 'USD' })],
       ),
     ).toEqual([]);
+  });
+});
+
+describe('groupSettlementViolations', () => {
+  it('accepts a clean group payment', () => {
+    expect(
+      groupSettlementViolations({
+        id: 'g1',
+        groupId: 'group-1',
+        pinnedSplitId: null,
+        allocationCount: 0,
+      }),
+    ).toEqual([]);
+  });
+
+  it('flags a group payment that pins a split or holds allocations', () => {
+    expect(
+      groupSettlementViolations({
+        id: 'g1',
+        groupId: 'group-1',
+        pinnedSplitId: 'split-1',
+        allocationCount: 2,
+      }),
+    ).toEqual([
+      'settlement g1: group payment must not pin a split',
+      'settlement g1: group payment holds 2 allocation(s)',
+    ]);
+  });
+
+  it('ignores direct payments', () => {
+    expect(
+      groupSettlementViolations({
+        id: 'd1',
+        groupId: null,
+        pinnedSplitId: 'split-1',
+        allocationCount: 1,
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe('groupSplitViolations', () => {
+  it('accepts a clean group split', () => {
+    expect(
+      groupSplitViolations({
+        id: 's1',
+        settledCents: 0,
+        settledAt: null,
+        allocationCount: 0,
+      }),
+    ).toEqual([]);
+  });
+
+  it('flags projections or allocations left on a group split', () => {
+    expect(
+      groupSplitViolations({
+        id: 's1',
+        settledCents: 100,
+        settledAt: day(2),
+        allocationCount: 1,
+      }),
+    ).toEqual([
+      'split s1: group split settledAmount 100 must be 0',
+      'split s1: group split settledAt must be null',
+      'split s1: group split holds 1 allocation(s)',
+    ]);
+  });
+});
+
+describe('allocationScopeViolations', () => {
+  it('accepts direct-to-direct allocations', () => {
+    expect(
+      allocationScopeViolations([
+        {
+          id: 'a1',
+          settlementId: 's1',
+          splitId: 'sp1',
+          settlementGroupId: null,
+          splitGroupId: null,
+        },
+      ]),
+    ).toEqual([]);
+  });
+
+  it('flags allocations touching a group settlement or group split', () => {
+    expect(
+      allocationScopeViolations([
+        {
+          id: 'a1',
+          settlementId: 's1',
+          splitId: 'sp1',
+          settlementGroupId: 'group-1',
+          splitGroupId: null,
+        },
+        {
+          id: 'a2',
+          settlementId: 's2',
+          splitId: 'sp2',
+          settlementGroupId: null,
+          splitGroupId: 'group-1',
+        },
+      ]),
+    ).toEqual([
+      'allocation a1 (s1 -> sp1): group allocation is not allowed',
+      'allocation a2 (s2 -> sp2): group allocation is not allowed',
+    ]);
   });
 });

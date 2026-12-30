@@ -101,12 +101,23 @@ export function mergeSplitTotals(target: SplitTotals, absorbed: SplitTotals): Sp
   };
 }
 
-export type GhostSettlementLike = { id: string; fromUserId: string; toUserId: string };
+export type GhostSettlementLike = {
+  id: string;
+  fromUserId: string;
+  toUserId: string;
+  groupId?: string | null;
+};
 
 export type SettlementMergeDecision =
-  | { kind: 'keep'; id: string }
-  | { kind: 'repoint'; id: string; fromUserId: string; toUserId: string }
-  | { kind: 'drop'; id: string };
+  | { kind: 'keep'; id: string; groupId?: string | null }
+  | {
+      kind: 'repoint';
+      id: string;
+      fromUserId: string;
+      toUserId: string;
+      groupId?: string | null;
+    }
+  | { kind: 'drop'; id: string; groupId?: string | null };
 
 /**
  * Payments that named the ghost now belong to the person claiming it, because
@@ -121,11 +132,12 @@ export function decideSettlementRepoints(
   return settlements.map((settlement) => {
     const fromUserId = settlement.fromUserId === ghostId ? targetUserId : settlement.fromUserId;
     const toUserId = settlement.toUserId === ghostId ? targetUserId : settlement.toUserId;
-    if (fromUserId === toUserId) return { kind: 'drop', id: settlement.id };
+    const groupId = settlement.groupId === undefined ? {} : { groupId: settlement.groupId };
+    if (fromUserId === toUserId) return { kind: 'drop', id: settlement.id, ...groupId };
     if (fromUserId === settlement.fromUserId && toUserId === settlement.toUserId) {
-      return { kind: 'keep', id: settlement.id };
+      return { kind: 'keep', id: settlement.id, ...groupId };
     }
-    return { kind: 'repoint', id: settlement.id, fromUserId, toUserId };
+    return { kind: 'repoint', id: settlement.id, fromUserId, toUserId, ...groupId };
   });
 }
 
@@ -138,7 +150,9 @@ export function decideSettlementRepoints(
  */
 export function settlementRepointPairs(decisions: SettlementMergeDecision[]): string[][] {
   return decisions.flatMap((decision) =>
-    decision.kind === 'repoint' ? [[decision.fromUserId, decision.toUserId]] : [],
+    decision.kind === 'repoint' && !decision.groupId
+      ? [[decision.fromUserId, decision.toUserId]]
+      : [],
   );
 }
 
@@ -250,6 +264,7 @@ export async function mergeGhostIntoUser(
     select: {
       id: true,
       paidById: true,
+      groupId: true,
       splits: { select: { userId: true } },
     },
   });
@@ -426,7 +441,7 @@ export async function mergeGhostIntoUser(
   // ledger does not allow; those are soft-deleted with their allocations.
   const ghostSettlements = await tx.settlement.findMany({
     where: { OR: [{ fromUserId: ghostId }, { toUserId: ghostId }] },
-    select: { id: true, fromUserId: true, toUserId: true },
+    select: { id: true, fromUserId: true, toUserId: true, groupId: true },
   });
   const settlementDecisions = decideSettlementRepoints(ghostSettlements, ghostId, targetUserId);
   for (const decision of settlementDecisions) {
@@ -476,7 +491,7 @@ export async function mergeGhostIntoUser(
   // otherwise pure credit never gets applied.
   const postMergeExpenses = await tx.expense.findMany({
     where: { id: { in: [...affectedExpenseIds] } },
-    select: { paidById: true, splits: { select: { userId: true } } },
+    select: { paidById: true, groupId: true, splits: { select: { userId: true } } },
   });
   const pairs = mergeAffectedPairs(
     affectedPairsForExpenses(preMergeExpenses),

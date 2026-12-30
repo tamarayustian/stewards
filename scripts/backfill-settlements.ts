@@ -56,6 +56,7 @@ async function loadLegacySplits() {
           paidById: true,
           currency: true,
           deletedAt: true,
+          groupId: true,
           group: { select: { deletedAt: true } },
         },
       },
@@ -72,6 +73,7 @@ async function loadLegacySplits() {
     settledAt: row.settledAt,
     currency: row.expense.currency,
     inactiveExpense: row.expense.deletedAt !== null || row.expense.group?.deletedAt != null,
+    groupExpense: row.expense.groupId !== null,
   }));
 }
 

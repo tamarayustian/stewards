@@ -40,6 +40,8 @@ export type BackfillSplit = {
   currency: string;
   /** Soft-deleted expense, or an expense in a soft-deleted group. */
   inactiveExpense: boolean;
+  /** Group expense splits are not part of the direct pair ledger. */
+  groupExpense?: boolean;
 };
 
 export type BackfillSkipReason =
@@ -48,7 +50,8 @@ export type BackfillSkipReason =
   | 'zero-amount'
   | 'self-pair'
   | 'already-projected'
-  | 'already-backfilled';
+  | 'already-backfilled'
+  | 'group-expense';
 
 export type BackfillCandidate = {
   splitId: string;
@@ -70,6 +73,7 @@ export type BackfillPlan = {
  *
  * Skips, in order:
  * - `settledAt` null: not settled, nothing to preserve.
+ * - a group expense: group splits live in the group ledger, never pair payments.
  * - an inactive expense: its split cache is reset by every rebuild, so a
  *   synthetic payment would only become phantom credit.
  * - zero amount: nothing to allocate, and a 0.00 payment is noise.
@@ -91,6 +95,7 @@ export function planBackfill(
   for (const split of splits) {
     let reason: BackfillSkipReason | null = null;
     if (split.settledAt === null) reason = 'not-settled';
+    else if (split.groupExpense) reason = 'group-expense';
     else if (split.inactiveExpense) reason = 'inactive-expense';
     else if (split.amountCents === 0) reason = 'zero-amount';
     else if (split.debtorId === split.creditorId) reason = 'self-pair';
@@ -336,4 +341,71 @@ export function allocationViolations(
   }
 
   return out;
+}
+
+
+/**
+ * A group payment carries no pair allocations and no split pin. It is a
+ * face-value transfer in the group ledger.
+ */
+export function groupSettlementViolations(settlement: {
+  id: string;
+  groupId: string | null;
+  pinnedSplitId: string | null;
+  allocationCount: number;
+}): string[] {
+  if (settlement.groupId === null) return [];
+  const out: string[] = [];
+  if (settlement.pinnedSplitId !== null) {
+    out.push(`settlement ${settlement.id}: group payment must not pin a split`);
+  }
+  if (settlement.allocationCount > 0) {
+    out.push(
+      `settlement ${settlement.id}: group payment holds ${settlement.allocationCount} allocation(s)`,
+    );
+  }
+  return out;
+}
+
+/**
+ * A group expense split only holds its natural share. The pair projection and
+ * allocation columns are direct-ledger only.
+ */
+export function groupSplitViolations(split: {
+  id: string;
+  settledCents: number;
+  settledAt: Date | null;
+  allocationCount: number;
+}): string[] {
+  const out: string[] = [];
+  if (split.settledCents !== 0) {
+    out.push(`split ${split.id}: group split settledAmount ${split.settledCents} must be 0`);
+  }
+  if (split.settledAt !== null) {
+    out.push(`split ${split.id}: group split settledAt must be null`);
+  }
+  if (split.allocationCount > 0) {
+    out.push(`split ${split.id}: group split holds ${split.allocationCount} allocation(s)`);
+  }
+  return out;
+}
+
+/**
+ * Allocations are direct-ledger only: neither side may belong to a group.
+ */
+export function allocationScopeViolations(
+  allocations: readonly {
+    id: string;
+    settlementId: string;
+    splitId: string;
+    settlementGroupId: string | null;
+    splitGroupId: string | null;
+  }[],
+): string[] {
+  return allocations.flatMap((allocation) => {
+    if (allocation.settlementGroupId === null && allocation.splitGroupId === null) return [];
+    return [
+      `allocation ${allocation.id} (${allocation.settlementId} -> ${allocation.splitId}): group allocation is not allowed`,
+    ];
+  });
 }

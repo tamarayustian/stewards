@@ -36,6 +36,16 @@ describe('affectedPairsForExpense', () => {
       affectedPairsForExpense({ paidById: 'tam', splits: [{ userId: 'alex' }, { userId: 'tam' }] }),
     ).toEqual([['tam', 'alex']]);
   });
+
+  it('returns no pairs for a group expense (group ledger, not pair allocations)', () => {
+    expect(
+      affectedPairsForExpense({
+        paidById: 'tam',
+        groupId: 'group-1',
+        splits: [{ userId: 'tam' }, { userId: 'alex' }],
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe('affectedPairsForExpenses', () => {
@@ -59,6 +69,15 @@ describe('affectedPairsForExpenses', () => {
     ]);
 
     expect(out).toEqual([['tam', 'alex']]);
+  });
+
+  it('skips group expenses while keeping direct pairs', () => {
+    expect(
+      affectedPairsForExpenses([
+        { paidById: 'tam', groupId: 'group-1', splits: [{ userId: 'tam' }, { userId: 'sam' }] },
+        { paidById: 'tam', splits: [{ userId: 'tam' }, { userId: 'alex' }] },
+      ]),
+    ).toEqual([['tam', 'alex']]);
   });
 
   it('returns an empty list for an expense with no counterparty in any shape', () => {
