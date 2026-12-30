@@ -23,6 +23,7 @@ pnpm prisma:studio    # Prisma Studio
 pnpm db:backfill      # Synthetic settlements for legacy settled splits (--dry-run to plan)
 pnpm db:reconcile     # Rebuild every pair and assert ledger invariants
 pnpm db:backfill-expense-dates  # Fill Expense.occurredAt from createdAt (--dry-run to plan)
+pnpm db:resplit-equal-splits  # Resplit old skew equal splits, cents from payer (--dry-run to plan)
 tsc --noEmit          # Type check (no script for this)
 ```
 
@@ -35,6 +36,7 @@ tsc --noEmit          # Type check (no script for this)
 - **Form/edit behavior:** `Split equally` includes the payer, and the payer row is editable and submitted. A payer change preserves the new payer's former amount, releases its allocations, zeroes only its settled projection, and rebuilds old and new pairs.
 - **Claim behavior:** allow a clean non-zero self-share. If a merge produces a self-share with settled money, a settled timestamp, or allocations, release the allocations and zero only the projection while preserving amount, then rebuild pre-merge, post-merge, and repointed-payment pairs. Do not block a claim just because the amount is non-zero.
 - **Compatibility:** payer-0 rows written by the legacy model remain valid. Do not migrate, zero, repair, or "correct" existing rows for this model. No backfill or reconcile run is a natural-share migration.
+- **Equal-split rounding repair:** `pnpm db:resplit-equal-splits` resplits only active expenses shaped like the old equal-split rule (one share held all leftover cents) when the new payer-first distribution differs; it updates amounts under the expense/group lock and rebuilds affected pairs in the same transaction. Group membership is untouched. Dry-run first, idempotent; run `pnpm db:reconcile` afterwards.
 - **Known valid production data (audited 2026-12-04):** five payer self-shares have amounts `50.00`, `92.01`, `149.86`, `165.00`, and `166.34`, all with `settledAmount = 0`, `settledAt = null`, and no allocations. They are valid and must stay. **Never zero these amounts or treat them as cleanup fixtures.**
 - **No-solo (approved 2026-12-03):** create/edit require at least one non-payer participant. The natural money rules do not require this limitation; personal solo expenses can be revisited later.
 
