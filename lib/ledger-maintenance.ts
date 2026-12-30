@@ -343,7 +343,6 @@ export function allocationViolations(
   return out;
 }
 
-
 /**
  * A group payment carries no pair allocations and no split pin. It is a
  * face-value transfer in the group ledger.
