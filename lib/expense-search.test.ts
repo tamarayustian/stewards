@@ -57,6 +57,7 @@ describe('buildActivityWhere', () => {
           ],
         },
         {
+          groupId: null,
           paidById: { not: 'me' },
           splits: { some: { userId: 'me', settledAt: null, amount: { gt: 0 } } },
         },
@@ -70,6 +71,7 @@ describe('buildActivityWhere', () => {
     expect(where.AND).toEqual(
       expect.arrayContaining([
         {
+          groupId: null,
           OR: [
             {
               paidById: { not: 'me' },
@@ -85,6 +87,24 @@ describe('buildActivityWhere', () => {
         },
       ]),
     );
+  });
+
+  it('excludes group expenses from owe, owed and paid filters', () => {
+    for (const filter of ['owe', 'owed', 'paid'] as const) {
+      const where = buildActivityWhere('me', filter);
+      const and = where.AND as unknown[];
+
+      expect(
+        and.some(
+          (clause) =>
+            typeof clause === 'object' &&
+            clause !== null &&
+            'groupId' in clause &&
+            (clause as { groupId: unknown }).groupId === null,
+        ),
+        filter,
+      ).toBe(true);
+    }
   });
 
   it('restricts a group id to membership', () => {

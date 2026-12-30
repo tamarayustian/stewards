@@ -2,7 +2,12 @@ import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
-import { buildGroupSettlementPlan, type GroupSettlementPlanRow } from '@/lib/group-settlement-plan';
+import type { GroupSettlementPlanRow } from '@/lib/group-ledger';
+import {
+  loadGroupLedgerData,
+  loadGroupLedgersForUser,
+  type GroupLedgerPaymentRow,
+} from '@/lib/group-ledger-queries';
 import { isAccountBackedMember, toGroupRole, type GroupRole } from '@/lib/group-roles';
 import { debtOutstandingDecimal, hasOutstandingDebt } from '@/lib/outstanding';
 import { buildActivityWhere, type ActivityFilter } from '@/lib/expense-search';
@@ -17,12 +22,12 @@ export type BalanceSummary = {
 export async function getBalances(userId: string): Promise<BalanceSummary> {
   const activeExpenseWhere = {
     deletedAt: null,
-    OR: [{ groupId: null }, { group: { deletedAt: null } }],
+    groupId: null,
   };
 
   // The viewer's currency is only needed for the in-memory conversion below, so
   // every read can go out in one batch instead of waiting on the user lookup.
-  const [viewer, oweSplits, owedSplits] = await Promise.all([
+  const [viewer, oweSplits, owedSplits, groupLedgers] = await Promise.all([
     db.user.findUnique({ where: { id: userId }, select: { currency: true } }),
     db.expenseSplit.findMany({
       where: {
@@ -49,6 +54,7 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
         expense: { select: { currency: true, rate: true } },
       },
     }),
+    loadGroupLedgersForUser(userId),
   ]);
 
   const viewerCurrency = (viewer?.currency ?? 'HKD') as string;
@@ -109,11 +115,36 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
     new Prisma.Decimal(0),
   );
 
+  const owedBorrowers = new Set(owedRows.map((split) => split.userId));
+  let groupOwe = new Prisma.Decimal(0);
+  let groupOwed = new Prisma.Decimal(0);
+  let groupDebtRows = 0;
+
+  for (const group of groupLedgers) {
+    for (const row of group.ledger.plan) {
+      const amount = new Prisma.Decimal(row.amountCents).div(100);
+      const converted = toViewerCurrency(
+        amount,
+        row.currency,
+        group.ledger.rates.get(row.currency) ?? null,
+        viewerCurrency,
+      );
+      if (row.debtorId === userId) {
+        groupOwe = groupOwe.add(converted);
+        groupDebtRows += 1;
+      }
+      if (row.creditorId === userId) {
+        groupOwed = groupOwed.add(converted);
+        owedBorrowers.add(row.debtorId);
+      }
+    }
+  }
+
   return {
-    youOwe,
-    youAreOwed,
-    unsettledCount: owingRows.length,
-    owedCount: new Set(owedRows.map((split) => split.userId)).size,
+    youOwe: youOwe.add(groupOwe),
+    youAreOwed: youAreOwed.add(groupOwed),
+    unsettledCount: owingRows.length + groupDebtRows,
+    owedCount: owedBorrowers.size,
   };
 }
 
@@ -136,6 +167,10 @@ export type ActivityItem = {
   shareAmount: Prisma.Decimal;
   participantCount: number;
   borrowerId: string | null;
+  /** The owning group, or null for a direct expense. Group rows are history only. */
+  groupId: string | null;
+  /** Whether the owning group still has an open simplified plan. */
+  groupOpen: boolean;
   /** The owning group is archived, so the expense itself is not editable. */
   groupArchived: boolean;
 };
@@ -156,7 +191,11 @@ const activityOrderBy = [
 
 type ActivityRow = Prisma.ExpenseGetPayload<{ include: typeof activityInclude }>;
 
-function mapActivityItem(e: ActivityRow, userId: string): ActivityItem {
+function mapActivityItem(
+  e: ActivityRow,
+  userId: string,
+  openGroupIds: ReadonlySet<string>,
+): ActivityItem {
   const mySplit = e.splits.find((s) => s.userId === userId);
   // A positive self-share is the payer's own bill: display history only, never
   // a debt and never something to settle.
@@ -179,11 +218,16 @@ function mapActivityItem(e: ActivityRow, userId: string): ActivityItem {
         settledAmount: s.settledAmount,
       }),
   );
-  const hasSettled = isPayer
-    ? e.splits.some((s) => s.userId !== userId && s.settledAmount.gt(0))
-    : mySplit !== undefined;
-  const unsettled = isPayer ? unsettledBorrowers.length > 0 : myShare.gt(0);
-  const borrowerId = unsettledBorrowers.length === 1 ? unsettledBorrowers[0].userId : null;
+  const isGroup = e.groupId !== null;
+  const groupOpen = e.groupId !== null && openGroupIds.has(e.groupId);
+  const hasSettled = isGroup
+    ? false
+    : isPayer
+      ? e.splits.some((s) => s.userId !== userId && s.settledAmount.gt(0))
+      : mySplit !== undefined;
+  const unsettled = isGroup ? groupOpen : isPayer ? unsettledBorrowers.length > 0 : myShare.gt(0);
+  const borrowerId =
+    !isGroup && unsettledBorrowers.length === 1 ? unsettledBorrowers[0].userId : null;
 
   return {
     id: e.id,
@@ -201,8 +245,27 @@ function mapActivityItem(e: ActivityRow, userId: string): ActivityItem {
     shareAmount: mySplit ? mySplit.amount : new Prisma.Decimal(0),
     participantCount: e._count.splits,
     borrowerId,
+    groupId: e.groupId,
+    groupOpen,
     groupArchived: e.group?.archivedAt != null,
   };
+}
+
+async function mapActivityItems(expenses: ActivityRow[], userId: string): Promise<ActivityItem[]> {
+  const groupIds = new Set<string>();
+  for (const expense of expenses) {
+    if (expense.groupId !== null) groupIds.add(expense.groupId);
+  }
+
+  const openGroupIds = new Set<string>();
+  if (groupIds.size > 0) {
+    const ledgers = await loadGroupLedgersForUser(userId);
+    for (const ledger of ledgers) {
+      if (ledger.ledger.plan.length > 0) openGroupIds.add(ledger.id);
+    }
+  }
+
+  return expenses.map((expense) => mapActivityItem(expense, userId, openGroupIds));
 }
 
 export async function getActivity(
@@ -218,7 +281,7 @@ export async function getActivity(
     take,
   });
 
-  return expenses.map((expense) => mapActivityItem(expense, userId));
+  return mapActivityItems(expenses, userId);
 }
 
 export type ActivityCounts = Record<ActivityFilter, number>;
@@ -272,7 +335,7 @@ export async function getActivityPage(
   ) as ActivityCounts;
 
   return {
-    items: expenses.map((expense) => mapActivityItem(expense, userId)),
+    items: await mapActivityItems(expenses, userId),
     counts: countsByFilter,
     total: countsByFilter[filter],
     group: resolvedGroup,
@@ -299,67 +362,50 @@ export type GroupSummary = {
   archived: boolean;
   memberCount: number;
   joinedAt: Date;
+  /** Simplified plan rows across the group's currencies. */
+  openTransferCount: number;
+  /** Alias kept for existing callers until the UI reads openTransferCount. */
   unsettledCount: number;
   viewerRole: GroupRole;
   members: { id: string; name: string; role: GroupRole }[];
 };
 
-/**
- * Whether an expense still has a borrower on the hook. Callers pass only open,
- * non-zero splits: the payer's own split is never a debt, even when legacy data
- * gave it an amount, and the rebuild can never settle it. Counting it would make
- * `deleteGroup` refuse a group the user cannot fix.
- */
-function hasUnsettledBorrower(expense: {
-  paidById: string;
-  splits: { userId: string }[];
-}): boolean {
-  return expense.splits.some((split) => split.userId !== expense.paidById);
-}
-
-// Open, non-zero shares only; `hasUnsettledBorrower` then drops self-splits.
-const openShareSelect = {
-  where: { settledAt: null, amount: { gt: 0 } },
-  select: { userId: true },
-} satisfies Prisma.ExpenseSplitFindManyArgs;
-
-/** Unsettled expenses per group, computed in memory because Prisma cannot compare
- * `split.userId` with the parent `expense.paidById`. */
-function unsettledCount(expenses: { paidById: string; splits: { userId: string }[] }[]): number {
-  return expenses.filter(hasUnsettledBorrower).length;
-}
-
 export async function listGroups(userId: string): Promise<GroupSummary[]> {
-  const memberships = await db.groupMember.findMany({
-    where: { userId, group: { deletedAt: null } },
-    include: {
-      group: {
-        include: {
-          members: { include: { user: { select: { id: true, name: true } } } },
-          expenses: {
-            where: { deletedAt: null },
-            select: { paidById: true, splits: openShareSelect },
+  const [memberships, ledgers] = await Promise.all([
+    db.groupMember.findMany({
+      where: { userId, group: { deletedAt: null } },
+      include: {
+        group: {
+          include: {
+            members: { include: { user: { select: { id: true, name: true } } } },
           },
         },
       },
-    },
-    orderBy: { joinedAt: 'desc' },
-  });
+      orderBy: { joinedAt: 'desc' },
+    }),
+    loadGroupLedgersForUser(userId),
+  ]);
 
-  return memberships.map((m) => ({
-    id: m.group.id,
-    name: m.group.name,
-    archived: m.group.archivedAt !== null,
-    memberCount: m.group.members.length,
-    joinedAt: m.joinedAt,
-    unsettledCount: unsettledCount(m.group.expenses),
-    viewerRole: toGroupRole(m.role),
-    members: m.group.members.map((member) => ({
-      id: member.user.id,
-      name: member.user.name,
-      role: toGroupRole(member.role),
-    })),
-  }));
+  const openTransfers = new Map(ledgers.map((ledger) => [ledger.id, ledger.ledger.plan.length]));
+
+  return memberships.map((m) => {
+    const openTransferCount = openTransfers.get(m.group.id) ?? 0;
+    return {
+      id: m.group.id,
+      name: m.group.name,
+      archived: m.group.archivedAt !== null,
+      memberCount: m.group.members.length,
+      joinedAt: m.joinedAt,
+      openTransferCount,
+      unsettledCount: openTransferCount,
+      viewerRole: toGroupRole(m.role),
+      members: m.group.members.map((member) => ({
+        id: member.user.id,
+        name: member.user.name,
+        role: toGroupRole(member.role),
+      })),
+    };
+  });
 }
 
 export type GroupInviteSummary = {
@@ -381,14 +427,17 @@ export type GroupDetail = {
   transferTargets: { id: string; name: string }[];
   invites: GroupInviteSummary[];
   expenseCount: number;
+  openTransferCount: number;
+  /** Alias kept for existing callers until the UI reads openTransferCount. */
   unsettledCount: number;
   viewerCurrency: string;
   balances: GroupBalances;
   plan: GroupSettlementPlanRow[];
+  payments: GroupLedgerPaymentRow[];
 };
 
 export async function getGroup(groupId: string, userId: string): Promise<GroupDetail | null> {
-  const [group, viewer] = await Promise.all([
+  const [group, viewer, ledgerData] = await Promise.all([
     db.group.findFirst({
       where: { id: groupId, deletedAt: null, members: { some: { userId } } },
       include: {
@@ -399,31 +448,12 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
           include: { inviter: { select: { name: true } } },
           orderBy: { createdAt: 'desc' },
         },
-        expenses: {
-          where: { deletedAt: null },
-          select: {
-            amount: true,
-            currency: true,
-            rate: true,
-            paidById: true,
-            occurredAt: true,
-            createdAt: true,
-            splits: {
-              where: { settledAt: null, amount: { gt: 0 } },
-              select: {
-                id: true,
-                userId: true,
-                amount: true,
-                settledAmount: true,
-              },
-            },
-          },
-        },
       },
     }),
     db.user.findUnique({ where: { id: userId }, select: { currency: true } }),
+    loadGroupLedgerData(db, groupId),
   ]);
-  if (!group) return null;
+  if (!group || !ledgerData) return null;
 
   const viewerCurrency = viewer?.currency ?? 'HKD';
   const viewerMembership = group.members.find((m) => m.userId === userId);
@@ -439,23 +469,7 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     .filter((m) => m.userId !== userId && isAccountBackedMember(m.user))
     .map((m) => ({ id: m.user.id, name: m.user.name }));
 
-  // A split can belong to someone who is no longer on the member list (legacy
-  // or merged rows). The plan still owes them a name, so resolve only those ids.
-  const names = new Map(members.map((member) => [member.id, member.name]));
-  const missingNames = new Set<string>();
-  for (const expense of group.expenses) {
-    if (!names.has(expense.paidById)) missingNames.add(expense.paidById);
-    for (const split of expense.splits) {
-      if (!names.has(split.userId)) missingNames.add(split.userId);
-    }
-  }
-  if (missingNames.size > 0) {
-    const rows = await db.user.findMany({
-      where: { id: { in: [...missingNames] } },
-      select: { id: true, name: true },
-    });
-    for (const row of rows) names.set(row.id, row.name);
-  }
+  const plan = ledgerData.ledger.plan;
 
   return {
     id: group.id,
@@ -472,11 +486,18 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
       inviterName: i.inviter.name,
       createdAt: i.createdAt,
     })),
-    expenseCount: group.expenses.length,
-    unsettledCount: unsettledCount(group.expenses),
+    expenseCount: ledgerData.expenses.length,
+    openTransferCount: plan.length,
+    unsettledCount: plan.length,
     viewerCurrency,
-    balances: summarizeGroupBalances(group.expenses, userId, viewerCurrency),
-    plan: buildGroupSettlementPlan(group.expenses, names),
+    balances: summarizeGroupBalances(
+      ledgerData.ledger,
+      ledgerData.expenses,
+      userId,
+      viewerCurrency,
+    ),
+    plan,
+    payments: ledgerData.payments,
   };
 }
 

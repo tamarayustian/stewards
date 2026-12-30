@@ -23,6 +23,8 @@ function item(overrides: Partial<ActivityItem>): ActivityItem {
     shareAmount: new Prisma.Decimal('25.00'),
     participantCount: 4,
     borrowerId: null,
+    groupId: null,
+    groupOpen: false,
     groupArchived: true,
     ...overrides,
   };
@@ -65,5 +67,35 @@ describe('activityRowActions', () => {
       manage: true,
       settle: true,
     });
+  });
+
+  it('gives group rows only the manage menu, never per-share settlement controls', () => {
+    expect(
+      activityRowActions(
+        item({
+          groupId: 'group-1',
+          groupOpen: true,
+          groupArchived: false,
+          unsettled: true,
+          hasSettled: true,
+          myShare: new Prisma.Decimal('25.00'),
+          borrowerId: 'borrower-1',
+        }),
+      ),
+    ).toEqual({
+      settle: false,
+      markUnpaid: false,
+      markReceived: false,
+      remind: false,
+      manage: true,
+    });
+  });
+
+  it('hides group-row management when archived or read-only', () => {
+    const archived = item({ groupId: 'group-1', groupArchived: true });
+    const readOnly = item({ groupId: 'group-1', groupArchived: false });
+
+    expect(activityRowActions(archived)).toMatchObject({ manage: false });
+    expect(activityRowActions(readOnly, true)).toMatchObject({ manage: false });
   });
 });

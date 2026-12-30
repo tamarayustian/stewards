@@ -17,6 +17,18 @@ export type ActivityRowActions = {
 };
 
 export function activityRowActions(item: ActivityItem, readOnly = false): ActivityRowActions {
+  // Group expenses are history only: settling happens on the group plan, never
+  // per share. The edit/delete menu remains unless the group is archived.
+  if (item.groupId !== null) {
+    return {
+      settle: false,
+      markUnpaid: false,
+      markReceived: false,
+      remind: false,
+      manage: !readOnly && !item.groupArchived,
+    };
+  }
+
   return {
     settle: !item.isPayer && item.unsettled && item.myShare.gt(0),
     markUnpaid: !item.isPayer && !item.unsettled && item.hasSettled,

@@ -1,14 +1,12 @@
 import { Prisma } from '@/lib/generated/prisma/client';
 
 import { toViewerCurrency } from './currency-convert';
-import { debtOutstandingDecimal } from './outstanding';
+import type { GroupLedger } from './group-ledger';
 
 export type GroupExpenseRow = {
   amount: Prisma.Decimal;
   currency: string;
   rate: string | null;
-  paidById: string;
-  splits: { userId: string; amount: Prisma.Decimal; settledAmount: Prisma.Decimal }[];
 };
 
 export type GroupBalances = {
@@ -18,65 +16,39 @@ export type GroupBalances = {
   memberNets: Map<string, Prisma.Decimal>;
 };
 
-const debtShare = (expense: GroupExpenseRow, split: GroupExpenseRow['splits'][number]) =>
-  debtOutstandingDecimal({
-    splitUserId: split.userId,
-    payerId: expense.paidById,
-    amount: split.amount,
-    settledAmount: split.settledAmount,
-  });
-
 /**
- * Folds a group's open expense rows into the viewer's position and each
- * member's net. Amounts are converted to the viewer's home currency first so a
- * group that mixes currencies still produces one honest total.
+ * Summarises a group ledger for display: total of active group expenses and
+ * each member's full position converted to the viewer's home currency
+ * (positive = is owed by the group, negative = owes the group).
  */
 export function summarizeGroupBalances(
-  expenses: GroupExpenseRow[],
+  ledger: GroupLedger,
+  expenses: readonly GroupExpenseRow[],
   viewerId: string,
   viewerCurrency: string,
 ): GroupBalances {
-  const zero = () => new Prisma.Decimal(0);
-  const memberNets = new Map<string, Prisma.Decimal>();
-  const ensure = (userId: string) => {
-    let net = memberNets.get(userId);
-    if (!net) {
-      net = zero();
-      memberNets.set(userId, net);
-    }
-    return net;
-  };
-
-  let total = zero();
-  let owedToViewer = zero();
-  let viewerOwes = zero();
-
+  let total = new Prisma.Decimal(0);
   for (const expense of expenses) {
     total = total.add(
       toViewerCurrency(expense.amount, expense.currency, expense.rate, viewerCurrency),
     );
-    ensure(expense.paidById);
-    for (const split of expense.splits) ensure(split.userId);
+  }
 
-    if (expense.paidById === viewerId) {
-      for (const split of expense.splits) {
-        const open = debtShare(expense, split);
-        if (open.lte(0)) continue;
+  const memberNets = new Map<string, Prisma.Decimal>();
+  let owedToViewer = new Prisma.Decimal(0);
+  let viewerOwes = new Prisma.Decimal(0);
 
-        const converted = toViewerCurrency(open, expense.currency, expense.rate, viewerCurrency);
-        owedToViewer = owedToViewer.add(converted);
-        memberNets.set(split.userId, ensure(split.userId).add(converted));
+  for (const [currency, positions] of ledger.positions) {
+    const rate = ledger.rates.get(currency) ?? null;
+    for (const [userId, cents] of positions) {
+      if (cents === 0) continue;
+      const amount = new Prisma.Decimal(cents).div(100);
+      const converted = toViewerCurrency(amount, currency, rate, viewerCurrency);
+      memberNets.set(userId, (memberNets.get(userId) ?? new Prisma.Decimal(0)).add(converted));
+      if (userId === viewerId) {
+        if (cents > 0) owedToViewer = owedToViewer.add(converted);
+        else viewerOwes = viewerOwes.add(converted.abs());
       }
-    } else {
-      const mine = expense.splits.find((split) => split.userId === viewerId);
-      if (!mine) continue;
-
-      const open = debtShare(expense, mine);
-      if (open.lte(0)) continue;
-
-      const converted = toViewerCurrency(open, expense.currency, expense.rate, viewerCurrency);
-      viewerOwes = viewerOwes.add(converted);
-      memberNets.set(expense.paidById, ensure(expense.paidById).sub(converted));
     }
   }
 

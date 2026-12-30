@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Prisma } from '@/lib/generated/prisma/client';
 import { activityRowActions } from './activity-actions';
-import { getActivity, getBalances } from './expenses';
+import { getActivity, getBalances, getGroup, listGroups } from './expenses';
 
 /**
  * A stand-in for `@/lib/db`.
@@ -15,12 +15,14 @@ import { getActivity, getBalances } from './expenses';
  */
 const fake = vi.hoisted(() => {
   type Row = Record<string, unknown>;
-  type Query = { model: 'expense' | 'expenseSplit'; where: Row };
+  type Query = { model: 'expense' | 'expenseSplit' | 'group' | 'groupMember'; where: Row };
 
   const state = {
     users: [] as Row[],
     expenses: [] as Row[],
     splits: [] as Row[],
+    groups: [] as Row[],
+    groupMembers: [] as Row[],
     queries: [] as Query[],
   };
 
@@ -80,6 +82,8 @@ const fake = vi.hoisted(() => {
     user: {
       findUnique: async ({ where }: { where: Row }) =>
         state.users.find((user) => matches(user, where)) ?? null,
+      findMany: async ({ where }: { where: Row }) =>
+        state.users.filter((user) => matches(user, where)),
     },
     expenseSplit: {
       findMany: async ({ where }: { where: Row }) => {
@@ -91,6 +95,22 @@ const fake = vi.hoisted(() => {
       findMany: async ({ where }: { where: Row }) => {
         state.queries.push({ model: 'expense', where });
         return state.expenses.filter((expense) => matches(expense, where));
+      },
+      count: async ({ where }: { where: Row }) =>
+        state.expenses.filter((expense) => matches(expense, where)).length,
+    },
+    group: {
+      findMany: async ({ where }: { where: Row }) => {
+        state.queries.push({ model: 'group', where });
+        return state.groups.filter((group) => matches(group, where));
+      },
+      findFirst: async ({ where }: { where: Row }) =>
+        state.groups.find((group) => matches(group, where)) ?? null,
+    },
+    groupMember: {
+      findMany: async ({ where }: { where: Row }) => {
+        state.queries.push({ model: 'groupMember', where });
+        return state.groupMembers.filter((member) => matches(member, where));
       },
     },
   };
@@ -166,10 +186,112 @@ function seedExpense(input: {
   }
 }
 
+function seedGroup(input: {
+  id: string;
+  name: string;
+  archivedAt?: Date | null;
+  members: { userId: string; role?: string }[];
+  expenses?: {
+    id?: string;
+    payerId: string;
+    amount: string;
+    currency?: string;
+    rate?: string | null;
+    createdAt?: Date;
+    splits: { userId: string; amount: string }[];
+  }[];
+  settlements?: {
+    id?: string;
+    fromUserId: string;
+    toUserId: string;
+    amount: string;
+    currency?: string;
+    occurredAt?: Date;
+    note?: string | null;
+  }[];
+}) {
+  const archivedAt = input.archivedAt ?? null;
+  const members = input.members.map((member) => ({
+    userId: member.userId,
+    role: member.role ?? 'member',
+    user: {
+      id: member.userId,
+      name: NAMES[member.userId] ?? member.userId,
+      email: `${member.userId}@example.com`,
+      deletedAt: null,
+    },
+  }));
+  const expenses = (input.expenses ?? []).map((expense, index) => {
+    const splits = expense.splits.map((split, splitIndex) => ({
+      id: `${input.id}-expense-${index}-split-${splitIndex}`,
+      userId: split.userId,
+      amount: dec(split.amount),
+      settledAmount: dec('0'),
+      settledAt: null,
+    }));
+    return {
+      id: expense.id ?? `${input.id}-expense-${index}`,
+      amount: dec(expense.amount),
+      currency: expense.currency ?? 'HKD',
+      rate: expense.rate ?? null,
+      note: null as string | null,
+      paidById: expense.payerId,
+      paidBy: { name: NAMES[expense.payerId] ?? expense.payerId },
+      groupId: input.id,
+      group: { name: input.name, archivedAt, deletedAt: null as Date | null },
+      occurredAt: expense.createdAt ?? date,
+      createdAt: expense.createdAt ?? date,
+      deletedAt: null as Date | null,
+      splits,
+      _count: { splits: splits.length },
+    };
+  });
+  const settlements = (input.settlements ?? []).map((settlement, index) => ({
+    id: settlement.id ?? `${input.id}-payment-${index}`,
+    fromUserId: settlement.fromUserId,
+    toUserId: settlement.toUserId,
+    amount: dec(settlement.amount),
+    currency: settlement.currency ?? 'HKD',
+    occurredAt: settlement.occurredAt ?? date,
+    note: settlement.note ?? null,
+    groupId: input.id,
+    deletedAt: null as Date | null,
+  }));
+  const group = {
+    id: input.id,
+    name: input.name,
+    description: null as string | null,
+    archivedAt,
+    deletedAt: null as Date | null,
+    members,
+    expenses,
+    settlements,
+    invites: [] as {
+      id: string;
+      email: string;
+      status: string;
+      inviter: { name: string };
+      createdAt: Date;
+    }[],
+  };
+  fake.state.groups.push(group);
+  for (const expense of expenses) fake.state.expenses.push(expense);
+  for (const member of members) {
+    fake.state.groupMembers.push({
+      userId: member.userId,
+      role: member.role,
+      joinedAt: date,
+      group,
+    });
+  }
+}
+
 beforeEach(() => {
   fake.state.users.length = 0;
   fake.state.expenses.length = 0;
   fake.state.splits.length = 0;
+  fake.state.groups.length = 0;
+  fake.state.groupMembers.length = 0;
   fake.state.queries.length = 0;
   seedUser(ME);
   seedUser(ALEX);
@@ -229,7 +351,7 @@ describe('getBalances', () => {
     expect(balances.owedCount).toBe(0);
   });
 
-  it('keeps both query directions scoped to the opposite payer', async () => {
+  it('keeps both query directions scoped to the opposite payer and direct expenses', async () => {
     await getBalances(ME);
 
     const splitQueries = fake.state.queries
@@ -239,13 +361,69 @@ describe('getBalances', () => {
     expect(splitQueries).toEqual([
       expect.objectContaining({
         userId: ME,
-        expense: expect.objectContaining({ paidById: { not: ME } }),
+        expense: expect.objectContaining({ groupId: null, paidById: { not: ME } }),
       }),
       expect.objectContaining({
         userId: { not: ME },
-        expense: expect.objectContaining({ paidById: ME }),
+        expense: expect.objectContaining({ groupId: null, paidById: ME }),
       }),
     ]);
+  });
+
+  it('adds simplified group plan rows converted to viewer currency', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      members: [{ userId: ME }, { userId: ALEX }, { userId: SAM }],
+      expenses: [
+        {
+          payerId: SAM,
+          amount: '100.00',
+          currency: 'USD',
+          rate: '7.8',
+          splits: [
+            { userId: ME, amount: '25' },
+            { userId: ALEX, amount: '25' },
+            { userId: SAM, amount: '50' },
+          ],
+        },
+      ],
+      settlements: [{ fromUserId: ME, toUserId: SAM, amount: '5', currency: 'USD' }],
+    });
+
+    const balances = await getBalances(ME);
+
+    // Me owes 25 USD of the bill, less a 5 USD group payment = 20 USD (156 HKD).
+    expect(balances.youOwe.toFixed(2)).toBe('156.00');
+    expect(balances.youAreOwed.toFixed(2)).toBe('0.00');
+    expect(balances.unsettledCount).toBe(1);
+    expect(balances.owedCount).toBe(0);
+  });
+
+  it('counts group creditor plan rows as owed to the viewer across distinct debtors', async () => {
+    seedGroup({
+      id: 'dinner',
+      name: 'Dinner',
+      members: [{ userId: ME }, { userId: ALEX }, { userId: SAM }],
+      expenses: [
+        {
+          payerId: ME,
+          amount: '90.00',
+          splits: [
+            { userId: ME, amount: '30' },
+            { userId: ALEX, amount: '40' },
+            { userId: SAM, amount: '20' },
+          ],
+        },
+      ],
+    });
+
+    const balances = await getBalances(ME);
+
+    expect(balances.youOwe.toFixed(2)).toBe('0.00');
+    expect(balances.youAreOwed.toFixed(2)).toBe('60.00');
+    expect(balances.unsettledCount).toBe(0);
+    expect(balances.owedCount).toBe(2);
   });
 });
 
@@ -316,6 +494,161 @@ describe('getActivity', () => {
     expect(item.shareAmount.toFixed(2)).toBe('60.00');
     expect(item.isPayer).toBe(false);
     expect(item.unsettled).toBe(true);
+    expect(item.groupId).toBeNull();
+    expect(item.groupOpen).toBe(false);
     // `borrowerId` is only read for payer rows; the borrow itself stays open.
+  });
+
+  it('marks group rows as history with groupOpen driven by the simplified plan', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          id: 'group-expense',
+          payerId: ALEX,
+          amount: '100.00',
+          splits: [
+            { userId: ME, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+    });
+
+    const [item] = await getActivity(ME, 'all');
+
+    expect(item.groupId).toBe('trip');
+    expect(item.groupOpen).toBe(true);
+    expect(item.unsettled).toBe(true);
+    expect(item.hasSettled).toBe(false);
+    expect(item.myShare.toFixed(2)).toBe('50.00');
+    expect(item.shareAmount.toFixed(2)).toBe('50.00');
+    expect(activityRowActions(item)).toEqual({
+      settle: false,
+      markUnpaid: false,
+      markReceived: false,
+      remind: false,
+      manage: true,
+    });
+  });
+
+  it('closes a group row once the group plan is square', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          id: 'group-expense',
+          payerId: ALEX,
+          amount: '100.00',
+          splits: [
+            { userId: ME, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+      settlements: [{ fromUserId: ME, toUserId: ALEX, amount: '50.00' }],
+    });
+
+    const [item] = await getActivity(ME, 'all');
+
+    expect(item.groupOpen).toBe(false);
+    expect(item.unsettled).toBe(false);
+    expect(item.hasSettled).toBe(false);
+    expect(activityRowActions(item)).toMatchObject({
+      settle: false,
+      markUnpaid: false,
+      markReceived: false,
+      manage: true,
+    });
+  });
+});
+
+describe('getGroup', () => {
+  it('returns the simplified plan, payments and open transfer count', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      members: [{ userId: ME }, { userId: ALEX }, { userId: SAM }],
+      expenses: [
+        {
+          payerId: SAM,
+          amount: '100.00',
+          splits: [
+            { userId: ME, amount: '25.00' },
+            { userId: ALEX, amount: '25.00' },
+            { userId: SAM, amount: '50.00' },
+          ],
+        },
+      ],
+      settlements: [{ fromUserId: ME, toUserId: SAM, amount: '10.00', note: 'deposit' }],
+    });
+
+    const group = await getGroup('trip', ME);
+
+    expect(group).not.toBeNull();
+    expect(group!.plan.map((row) => [row.debtorId, row.creditorId, row.amountCents])).toEqual([
+      [ALEX, SAM, 25_00],
+      [ME, SAM, 15_00],
+    ]);
+    expect(group!.openTransferCount).toBe(2);
+    expect(group!.unsettledCount).toBe(2);
+    expect(group!.expenseCount).toBe(1);
+    expect(group!.balances.total.toFixed(2)).toBe('100.00');
+    expect(group!.balances.memberNets.get(ME)?.toFixed(2)).toBe('-15.00');
+    expect(group!.payments).toEqual([
+      expect.objectContaining({ fromUserId: ME, toUserId: SAM, note: 'deposit' }),
+    ]);
+  });
+});
+
+describe('listGroups', () => {
+  it('derives open transfer counts from group ledgers', async () => {
+    seedGroup({
+      id: 'open',
+      name: 'Open group',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '40.00',
+          splits: [
+            { userId: ME, amount: '20.00' },
+            { userId: ALEX, amount: '20.00' },
+          ],
+        },
+      ],
+    });
+    seedGroup({
+      id: 'square',
+      name: 'Square group',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '40.00',
+          splits: [
+            { userId: ME, amount: '20.00' },
+            { userId: ALEX, amount: '20.00' },
+          ],
+        },
+      ],
+      settlements: [{ fromUserId: ME, toUserId: ALEX, amount: '20.00' }],
+    });
+    seedGroup({
+      id: 'other',
+      name: 'Other group',
+      members: [{ userId: ALEX }, { userId: SAM }],
+    });
+
+    const groups = await listGroups(ME);
+    const byId = Object.fromEntries(
+      groups.map((group) => [group.id, [group.openTransferCount, group.unsettledCount]]),
+    );
+
+    expect(byId).toEqual({ open: [1, 1], square: [0, 0] });
   });
 });
