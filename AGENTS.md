@@ -140,6 +140,13 @@ An **editable living ledger**: expenses and payments can be edited or deleted at
 - `scripts/backfill-settlements.ts` (`pnpm db:backfill`) and `scripts/reconcile-settlements.ts` (`pnpm db:reconcile`); reconcile also checks every payer self-share read-only via `selfShareViolations` and never repairs or zeroes its natural amount.
 - `lib/expenses.ts` / `lib/balances.ts` read balances from outstanding shares, never from `settledAt` alone.
 
+### Group ledger (always-on simplification)
+
+- Group expenses (`Expense.groupId != null`) are pooled into a live group ledger; they do not create pair allocations or `ExpenseSplit.settledAmount`/`settledAt` projections. Direct expenses keep the pair ledger unchanged.
+- `lib/group-ledger.ts` (`buildGroupLedger`) computes per-currency member positions from active group expenses (non-payer shares) plus active group payments (`Settlement.groupId != null`, face value, no pin, no allocations), then simplifies to deterministic greedy transfers. `lib/group-ledger-queries.ts` batch-loads group ledgers and single-group ledgers inside transactions.
+- `settleGroupTransfer` records one face-value group payment after locking the group and recomputing the fresh plan; `settleAll` locks the viewer's groups, writes one group payment per viewer-debtor plan row, then settles direct splits. `editSettlement`/`deleteSettlement` lock the group for group payments and never rebuild pairs. `settleExpense`/`unsettleExpense` reject group expenses; `recordSettlement` pins only direct splits. `deleteGroup` refuses while the simplified plan has rows.
+- Pair reads (`lib/balances.ts`) add simplified group transfers to pair balances and `groupBalances`; `getBalances`, `listGroups`, reminders/messages, and group/person pages use the same ledgers. Group expense activity rows are history-only (no per-share settle controls). `db:reconcile` checks group split projections, group payment pins/allocations, and allocation scope alongside direct pair invariants.
+
 ### Actions
 
 - `settleExpense` ('Mark paid' / 'Mark received'): one `Settlement` pinned to the tapped share for its current outstanding. A payer self-share is rejected before and after the lock. The transaction locks the pair's splits in id order, then re-reads the amount and payer after the lock (a concurrent edit can move the creditor), so an overlapping second tap or a now-self share finds nothing left and writes nothing.
