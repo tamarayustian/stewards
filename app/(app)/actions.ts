@@ -23,6 +23,7 @@ import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { ineligibleNewParticipants, normalizeParticipantIds } from '@/lib/expense-participants';
 import { fetchExchangeRate } from '@/lib/rates';
 import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
+import { loadGroupLedgerData } from '@/lib/group-ledger-queries';
 import { canManageGroup, isAccountBackedMember } from '@/lib/group-roles';
 import { validatePhone } from '@/lib/auth-validation';
 import { parsePaymentDetails } from '@/lib/payments';
@@ -156,10 +157,10 @@ export async function createExpense(_prev: unknown, formData: FormData) {
     }
   }
 
-  // The insert and the rebuild commit together: a new split can absorb credit
-  // from an existing payment, so the projection is rebuilt in the same
-  // transaction that created it. A ten-member group rebuilds ten pairs against
-  // a remote pooled database, so the default 5s budget is not enough.
+  // The insert and the rebuilt projection commit together: a new split can
+  // absorb credit from an existing direct payment, so its pair is rebuilt in
+  // the same transaction. Group expenses are pooled in the group ledger and
+  // produce no pair rebuilds; the 20s budget covers remote pooled rebuilds.
   const result = await db.$transaction(
     async (tx) => {
       let splits = directSplits;
@@ -373,42 +374,21 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
         return { ok: false as const, error: 'Unarchive this group to delete it.' };
       }
 
-      // Read the deletion guard after the group lock: a concurrent expense write
-      // either commits first (and is visible here) or rejects after this delete.
-      const expenses = await tx.expense.findMany({
-        where: { groupId, deletedAt: null },
-        select: {
-          paidById: true,
-          // `amount`/`settledAt` are only for the guard: the payer's own split
-          // carries `settledAt: null` forever and is not a debt.
-          splits: { select: { userId: true, settledAt: true, amount: true } },
-        },
-      });
-
-      // Same meaning as `GroupSummary.unsettledCount` in `listGroups`: an expense is
-      // unsettled when someone other than the payer still owes an open, non-zero
-      // share. A legacy non-zero self-split is ignored rather than wedging deletion.
-      const hasUnsettled = expenses.some((expense) =>
-        expense.splits.some(
-          (split) =>
-            split.userId !== expense.paidById && split.settledAt === null && split.amount.gt(0),
-        ),
-      );
-      if (hasUnsettled) {
-        return { ok: false as const, error: 'Settle all expenses before deleting this group.' };
+      // Read the simplified ledger after the group lock: a concurrent expense or
+      // payment write either commits first (and is visible here) or rejects
+      // after this delete. Deletion is allowed only when every currency is square.
+      const data = await loadGroupLedgerData(tx, groupId);
+      if (!data) {
+        return { ok: false as const, error: 'Group not found.' };
+      }
+      if (data.ledger.plan.length > 0) {
+        return { ok: false as const, error: 'Settle up before deleting this group.' };
       }
 
-      const pairs = affectedPairsForExpenses(expenses);
       await tx.group.update({
         where: { id: groupId },
         data: { deletedAt: new Date() },
       });
-
-      // The rebuild writes the projection the group delete just invalidated:
-      // inactive splits release their allocations and their settled cache.
-      for (const [userAId, userBId] of pairs) {
-        await rebuildPairAllocations(tx, userAId, userBId);
-      }
       return { ok: true as const };
     },
     { timeout: 20_000 },
@@ -445,6 +425,7 @@ export async function deleteExpense(_prev: unknown, formData: FormData) {
   }
 
   // Pairs first, mutation second: the rebuild must see the expense as deleted.
+  // Group expenses are pooled in the group ledger and yield no pair rebuilds.
   const pairs = affectedPairsForExpense(expense);
 
   const result = await db.$transaction(
@@ -513,6 +494,9 @@ export async function settleExpense(_prev: unknown, formData: FormData) {
   if (!expense) {
     return { error: 'Nothing to settle on this expense.' };
   }
+  if (expense.groupId) {
+    return { error: 'Group expenses settle through the group plan.' };
+  }
 
   // Determine which split to settle: borrower settles their own, payer settles
   // the borrower's (named by `splitUserId`).
@@ -575,7 +559,6 @@ export async function settleExpense(_prev: unknown, formData: FormData) {
         note: null,
         // Pin the payment so it clears the tapped share, not the oldest one.
         pinnedSplitId: split.id,
-        groupId: expense.groupId,
         requestId: null,
         actorId: user.id,
       });
@@ -610,12 +593,16 @@ export async function unsettleExpense(_prev: unknown, formData: FormData) {
       AND: [{ OR: [{ groupId: null }, { group: { deletedAt: null } }] }],
     },
     select: {
+      groupId: true,
       paidById: true,
       splits: { select: { id: true, userId: true } },
     },
   });
   if (!expense) {
     return { error: 'Nothing to un-settle on this expense.' };
+  }
+  if (expense.groupId) {
+    return { error: 'Group expenses settle through the group plan.' };
   }
 
   // Determine which split to un-settle: borrower own, payer the borrower's.
@@ -807,8 +794,38 @@ export async function settleAll() {
 
   const occurredAt = new Date();
 
-  await db.$transaction(
+  const settledGroupIds = await db.$transaction(
     async (tx) => {
+      // Lock the viewer's active groups in sorted id order before reading their
+      // ledgers. Two taps queue on the group row and the second recomputes an
+      // already-square plan, so it writes nothing.
+      const groups = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Group"
+        WHERE "deletedAt" IS NULL
+          AND id IN (SELECT "groupId" FROM "GroupMember" WHERE "userId" = ${user.id})
+        ORDER BY id
+        FOR UPDATE
+      `;
+      const groupIds: string[] = [];
+      for (const { id } of groups) {
+        const data = await loadGroupLedgerData(tx, id);
+        if (!data) continue;
+        for (const row of data.ledger.plan) {
+          if (row.debtorId !== user.id) continue;
+          await writeGroupSettlement(tx, {
+            fromUserId: user.id,
+            toUserId: row.creditorId,
+            amountCents: row.amountCents,
+            currency: row.currency,
+            occurredAt,
+            note: null,
+            groupId: id,
+            actorId: user.id,
+          });
+          if (!groupIds.includes(id)) groupIds.push(id);
+        }
+      }
+
       // Lock the viewer's splits before re-reading them. Two taps overlap
       // otherwise: both read the pre-rebuild outstanding amount and both write,
       // and the second payment allocates to nothing and becomes invisible credit.
@@ -827,8 +844,8 @@ export async function settleAll() {
           amount: { gt: 0 },
           expense: {
             deletedAt: null,
+            groupId: null,
             paidById: { not: user.id },
-            OR: [{ groupId: null }, { group: { deletedAt: null } }],
           },
         },
         select: {
@@ -860,7 +877,7 @@ export async function settleAll() {
       // currency. Sizing a payment from `amount - settledAmount` alone would record
       // a transfer the user never had to make and immediately re-create credit.
       const creditRows = await tx.settlement.findMany({
-        where: { deletedAt: null, fromUserId: user.id },
+        where: { deletedAt: null, fromUserId: user.id, groupId: null },
         select: {
           fromUserId: true,
           toUserId: true,
@@ -899,13 +916,11 @@ export async function settleAll() {
           note: null,
           // No pin: the whole group allocates oldest-first across the pair.
           pinnedSplitId: null,
-          // A group can span several groups and direct expenses, so it is not
-          // attributable to a single group.
-          groupId: null,
           requestId: null,
           actorId: user.id,
         });
       }
+      return groupIds;
     },
     { timeout: 20_000 },
   );
@@ -913,6 +928,9 @@ export async function settleAll() {
   revalidatePath('/dashboard');
   revalidatePath('/people');
   revalidatePath('/expenses');
+  for (const groupId of settledGroupIds) {
+    revalidatePath(`/people/${groupId}`);
+  }
 }
 
 // --- Settlement ledger -------------------------------------------------------
@@ -929,6 +947,7 @@ type SettlementSnapshotRow = {
   fromUserId: string;
   toUserId: string;
   pinnedSplitId: string | null;
+  groupId?: string | null;
   deletedAt: Date | null;
 };
 
@@ -942,6 +961,7 @@ function settlementSnapshot(row: SettlementSnapshotRow): Prisma.InputJsonObject 
     fromUserId: row.fromUserId,
     toUserId: row.toUserId,
     pinnedSplitId: row.pinnedSplitId,
+    groupId: row.groupId ?? null,
     deletedAt: row.deletedAt?.toISOString() ?? null,
   };
 }
@@ -981,17 +1001,14 @@ type WriteSettlementInput = {
   note: string | null;
   /** Split this payment clears first, when still eligible. */
   pinnedSplitId: string | null;
-  groupId: string | null;
   requestId: string | null;
   actorId: string;
 };
 
 /**
- * The single write path for a payment: insert, rebuild the pair, audit.
- *
- * `amountCents` is the minor-unit boundary; `Decimal(12,2)` is built exactly
- * once here. The caller owns the transaction, so the insert, the rebuilt
- * projection and the audit row commit or roll back together.
+ * The single write path for a direct payment: insert, rebuild the pair, audit.
+ * Callers must run it inside a transaction so the projection and audit commit
+ * or roll back with the insert.
  */
 async function writeSettlement(tx: Prisma.TransactionClient, input: WriteSettlementInput) {
   const settlement = await tx.settlement.create({
@@ -1004,7 +1021,7 @@ async function writeSettlement(tx: Prisma.TransactionClient, input: WriteSettlem
       note: input.note,
       requestId: input.requestId,
       pinnedSplitId: input.pinnedSplitId,
-      groupId: input.groupId,
+      groupId: null,
       createdById: input.actorId,
     },
   });
@@ -1022,6 +1039,117 @@ async function writeSettlement(tx: Prisma.TransactionClient, input: WriteSettlem
   });
 
   return settlement;
+}
+
+type WriteGroupSettlementInput = {
+  fromUserId: string;
+  toUserId: string;
+  amountCents: number;
+  currency: string;
+  occurredAt: Date;
+  note: string | null;
+  groupId: string;
+  actorId: string;
+};
+
+/**
+ * The write path for a simplified group payment: insert at face value, audit.
+ * Group payments are always unpinned with no allocations and never touch the
+ * direct pair ledger; the group plan recomputes from the ledger on next read.
+ */
+async function writeGroupSettlement(
+  tx: Prisma.TransactionClient,
+  input: WriteGroupSettlementInput,
+) {
+  const settlement = await tx.settlement.create({
+    data: {
+      fromUserId: input.fromUserId,
+      toUserId: input.toUserId,
+      amount: new Prisma.Decimal(input.amountCents).div(100),
+      currency: input.currency,
+      occurredAt: input.occurredAt,
+      note: input.note,
+      requestId: null,
+      pinnedSplitId: null,
+      groupId: input.groupId,
+      createdById: input.actorId,
+    },
+  });
+
+  await tx.ledgerEvent.create({
+    data: {
+      actorId: input.actorId,
+      action: 'settlement.created',
+      entity: 'Settlement',
+      entityId: settlement.id,
+      after: settlementSnapshot(settlement),
+    },
+  });
+
+  return settlement;
+}
+
+/**
+ * Records the current simplified transfer between two group members. Only a
+ * party can mark it paid/received; the amount is always read from the fresh
+ * plan inside the locked transaction, never taken from the form.
+ */
+export async function settleGroupTransfer(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) {
+    redirect('/login');
+  }
+
+  const groupId = ((formData.get('groupId') as string) || '').trim();
+  const debtorId = ((formData.get('debtorId') as string) || '').trim();
+  const creditorId = ((formData.get('creditorId') as string) || '').trim();
+  const currency = ((formData.get('currency') as string) || '').trim();
+  const note = ((formData.get('note') as string) || '').trim() || null;
+
+  if (!groupId) return { error: 'Group not found.' };
+  if (!debtorId || !creditorId || !currency) {
+    return { error: 'Nothing to settle there.' };
+  }
+
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+
+      const data = await loadGroupLedgerData(tx, groupId);
+      if (!data) return { ok: false as const, error: 'Group not found.' };
+
+      const row = data.ledger.plan.find(
+        (candidate) =>
+          candidate.debtorId === debtorId &&
+          candidate.creditorId === creditorId &&
+          candidate.currency === currency,
+      );
+      if (!row || row.amountCents <= 0) {
+        return { ok: false as const, error: 'Nothing to settle there.' };
+      }
+      if (user.id !== debtorId && user.id !== creditorId) {
+        return { ok: false as const, error: 'You can only record your own transfer.' };
+      }
+
+      await writeGroupSettlement(tx, {
+        fromUserId: debtorId,
+        toUserId: creditorId,
+        amountCents: row.amountCents,
+        currency: row.currency,
+        occurredAt: new Date(),
+        note,
+        groupId,
+        actorId: user.id,
+      });
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
+
+  revalidateSettlementPaths([debtorId, creditorId], groupId);
+  return { ok: true };
 }
 
 /**
@@ -1071,7 +1199,7 @@ export async function recordSettlement(_prev: unknown, formData: FormData) {
           paidById: input.toId,
           currency: input.currency,
           deletedAt: null,
-          OR: [{ groupId: null }, { group: { deletedAt: null } }],
+          groupId: null,
         },
       },
       select: { id: true },
@@ -1092,7 +1220,6 @@ export async function recordSettlement(_prev: unknown, formData: FormData) {
           occurredAt: input.occurredAt,
           note: input.note,
           pinnedSplitId: input.splitId,
-          groupId: null,
           requestId: input.requestId,
           actorId: user.id,
         });
@@ -1174,7 +1301,9 @@ export async function editSettlement(_prev: unknown, formData: FormData) {
         data: { amount, occurredAt: input.occurredAt, note: input.note },
       });
 
-      await rebuildPairAllocations(tx, settlement.fromUserId, settlement.toUserId);
+      if (!settlement.groupId) {
+        await rebuildPairAllocations(tx, settlement.fromUserId, settlement.toUserId);
+      }
 
       await tx.ledgerEvent.create({
         data: {
@@ -1190,7 +1319,10 @@ export async function editSettlement(_prev: unknown, formData: FormData) {
     { timeout: 20_000 },
   );
 
-  revalidateSettlementPaths([settlement.fromUserId, settlement.toUserId], settlement.groupId);
+  revalidateSettlementPaths(
+    [settlement.fromUserId, settlement.toUserId],
+    settlement.groupId ?? null,
+  );
   return { ok: true };
 }
 
@@ -1224,7 +1356,9 @@ export async function deleteSettlement(_prev: unknown, formData: FormData) {
         data: { deletedAt: new Date() },
       });
 
-      await rebuildPairAllocations(tx, settlement.fromUserId, settlement.toUserId);
+      if (!settlement.groupId) {
+        await rebuildPairAllocations(tx, settlement.fromUserId, settlement.toUserId);
+      }
 
       await tx.ledgerEvent.create({
         data: {
@@ -1240,7 +1374,10 @@ export async function deleteSettlement(_prev: unknown, formData: FormData) {
     { timeout: 20_000 },
   );
 
-  revalidateSettlementPaths([settlement.fromUserId, settlement.toUserId], settlement.groupId);
+  revalidateSettlementPaths(
+    [settlement.fromUserId, settlement.toUserId],
+    settlement.groupId ?? null,
+  );
   return { ok: true };
 }
 
@@ -1352,6 +1489,7 @@ export async function editExpense(_prev: unknown, formData: FormData) {
           OR: [{ groupId: null }, { group: { deletedAt: null } }],
         },
         select: {
+          groupId: true,
           paidById: true,
           splits: { select: { id: true, userId: true } },
         },
@@ -1426,19 +1564,26 @@ export async function editExpense(_prev: unknown, formData: FormData) {
         await tx.expenseSplit.deleteMany({ where: { id: { in: doomedIds } } });
       }
 
-      // Old shapes: the fresh shape after the lock, plus the stale outer read so
-      // a pair dropped by a concurrent edit is still rebuilt. The submitted set
-      // is the new shape. A payer/date change reorders allocations too.
-      const pairs = affectedPairsForExpenses([
-        expense,
-        current,
-        { paidById: payerId, splits: finalParticipantIds.map((userId) => ({ userId })) },
-      ]);
+      // Group expenses are pooled in the group ledger; only direct expansions
+      // rebuild pairs. Old shapes: the fresh shape after the lock, plus the
+      // stale outer read so a pair dropped by a concurrent edit is still
+      // rebuilt. The submitted set is the new shape.
+      if (!expense.groupId) {
+        const pairs = affectedPairsForExpenses([
+          expense,
+          current,
+          {
+            groupId: null,
+            paidById: payerId,
+            splits: finalParticipantIds.map((userId) => ({ userId })),
+          },
+        ]);
 
-      // The rebuild owns the settled-amount projection: new amounts re-open or
-      // re-close each share from the surviving payments.
-      for (const [userAId, userBId] of pairs) {
-        await rebuildPairAllocations(tx, userAId, userBId);
+        // The rebuild owns the settled-amount projection: new amounts re-open
+        // or re-close each share from the surviving payments.
+        for (const [userAId, userBId] of pairs) {
+          await rebuildPairAllocations(tx, userAId, userBId);
+        }
       }
       return { ok: true as const };
     },
