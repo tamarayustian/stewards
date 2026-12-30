@@ -254,13 +254,14 @@ export function AddExpenseForm({
 
   // The payer must be one of the people in the split. When a participant set
   // change removes the payer, fall back to the viewer (or the first remaining
-  // person) so the select never points at someone who isn't listed. Split
-  // amounts no longer depend on who paid.
-  function resolvePayer(nextParticipants: Participant[]): void {
-    if (nextParticipants.some((p) => p.id === payerId)) return;
-    setPayerId(
-      nextParticipants.find((p) => p.id === currentUserId)?.id ?? nextParticipants[0]?.id ?? '',
-    );
+  // person) so the select never points at someone who isn't listed. Returns
+  // the effective payer so an equal split places extra cents starting there.
+  function resolvePayer(nextParticipants: Participant[]): string {
+    if (nextParticipants.some((p) => p.id === payerId)) return payerId;
+    const nextPayer =
+      nextParticipants.find((p) => p.id === currentUserId)?.id ?? nextParticipants[0]?.id ?? '';
+    setPayerId(nextPayer);
+    return nextPayer;
   }
 
   function chooseMode(next: Mode) {
@@ -274,14 +275,14 @@ export function AddExpenseForm({
         id: m.id,
         name: m.id === currentUserId ? 'You' : m.name,
       }));
-      resolvePayer(rows);
+      const nextPayer = resolvePayer(rows);
       if (first && !customized) {
-        setAmounts(equalParticipantAmounts(rows, totalAmount));
+        setAmounts(equalParticipantAmounts(rows, totalAmount, nextPayer));
       }
     } else {
-      resolvePayer(directParticipants);
+      const nextPayer = resolvePayer(directParticipants);
       if (!customized) {
-        setAmounts(equalParticipantAmounts(directParticipants, totalAmount));
+        setAmounts(equalParticipantAmounts(directParticipants, totalAmount, nextPayer));
       }
     }
   }
@@ -298,7 +299,7 @@ export function AddExpenseForm({
       ...next.map((u) => ({ id: u, name: friends.find((f) => f.id === u)?.name ?? 'Friend' })),
     ];
 
-    resolvePayer(rows);
+    const nextPayer = resolvePayer(rows);
 
     if (customized) {
       setAmounts((prev) => {
@@ -309,7 +310,7 @@ export function AddExpenseForm({
         return nextAmounts;
       });
     } else {
-      setAmounts(equalParticipantAmounts(rows, totalAmount));
+      setAmounts(equalParticipantAmounts(rows, totalAmount, nextPayer));
     }
   }
 
@@ -319,7 +320,7 @@ export function AddExpenseForm({
       : [...selectedGroupUserIds, id];
     setSelectedGroupUserIds(next);
     const rows = groupMembers.filter((m) => next.includes(m.id));
-    resolvePayer(rows);
+    const nextPayer = resolvePayer(rows);
     if (customized) {
       setAmounts((prev) => {
         const nextAmounts = { ...prev };
@@ -329,14 +330,14 @@ export function AddExpenseForm({
         return nextAmounts;
       });
     } else {
-      setAmounts(equalParticipantAmounts(rows, totalAmount));
+      setAmounts(equalParticipantAmounts(rows, totalAmount, nextPayer));
     }
   }
 
   function removeParticipant(id: string) {
     const next = editParticipantState.filter((person) => person.id !== id);
     setEditParticipantState(next);
-    resolvePayer(next);
+    const nextPayer = resolvePayer(next);
     setAmounts((prev) => {
       if (customized) {
         // A custom share belongs to the person; removing them never
@@ -345,7 +346,7 @@ export function AddExpenseForm({
         delete nextAmounts[id];
         return nextAmounts;
       }
-      return equalParticipantAmounts(next, totalAmount);
+      return equalParticipantAmounts(next, totalAmount, nextPayer);
     });
   }
 
@@ -369,13 +370,13 @@ export function AddExpenseForm({
       id: m.id,
       name: m.id === currentUserId ? 'You' : m.name,
     }));
-    resolvePayer(rows);
-    if (!customized) setAmounts(equalParticipantAmounts(rows, totalAmount));
+    const nextPayer = resolvePayer(rows);
+    if (!customized) setAmounts(equalParticipantAmounts(rows, totalAmount, nextPayer));
   }
 
   function handleTotalChange(value: string) {
     setTotalAmount(value);
-    if (!customized) setAmounts(equalParticipantAmounts(participantsRefresh(), value));
+    if (!customized) setAmounts(equalParticipantAmounts(participantsRefresh(), value, payerId));
   }
 
   function participantsRefresh(): Participant[] {
@@ -392,7 +393,7 @@ export function AddExpenseForm({
   }
 
   function splitEquallyNow() {
-    setAmounts(equalParticipantAmounts(participantsRefresh(), totalAmount));
+    setAmounts(equalParticipantAmounts(participantsRefresh(), totalAmount, payerId));
     setCustomized(false);
   }
 
@@ -762,10 +763,10 @@ export function AddExpenseForm({
             onChange={(e) => {
               const next = e.target.value;
               setPayerId(next);
-              // A payer change never rewrites amounts: a customized split keeps
-              // every submitted share, and an equal split is payer-agnostic.
+              // A payer change never rewrites custom amounts; an equal split
+              // recalculates so extra cents start at the new payer.
               if (!customized) {
-                setAmounts(equalParticipantAmounts(participantsRefresh(), totalAmount));
+                setAmounts(equalParticipantAmounts(participantsRefresh(), totalAmount, next));
               }
             }}
           >
