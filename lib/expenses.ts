@@ -4,6 +4,10 @@ import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
 import { convertCentsToTarget, type GroupCurrencyRate } from '@/lib/group-currency';
 import { createExpenseRateResolver, resolveGroupCurrencyRates } from '@/lib/group-currency-rates';
+import {
+  createCachedRateFetch,
+  resolveGroupConvertedPlan,
+} from '@/lib/group-converted-plan-server';
 import type { GroupSettlementPlanRow } from '@/lib/group-ledger';
 import {
   loadGroupLedgerData,
@@ -431,7 +435,19 @@ export async function listGroups(userId: string): Promise<GroupSummary[]> {
     loadGroupLedgersForUser(userId),
   ]);
 
-  const openTransfers = new Map(ledgers.map((ledger) => [ledger.id, ledger.ledger.plan.length]));
+  const fetchRate = createCachedRateFetch();
+  const resolved = await Promise.all(
+    ledgers.map(async (ledger) => ({
+      id: ledger.id,
+      converted: (await resolveGroupConvertedPlan(ledger, fetchRate)).converted,
+    })),
+  );
+  const openTransfers = new Map(
+    resolved.map(({ id, converted }) => [
+      id,
+      converted.ok ? converted.plan.length : converted.nativePlan.length,
+    ]),
+  );
 
   return memberships.map((m) => {
     const openTransferCount = openTransfers.get(m.group.id) ?? 0;
@@ -484,6 +500,16 @@ export type GroupDetail = {
   /** Alias kept for existing callers until the UI reads sharedCurrency. */
   viewerCurrency: string;
   balances: GroupBalances;
+  /** Canonical converted plan in sharedCurrency, or null when unavailable. */
+  convertedPlan: GroupSettlementPlanRow[] | null;
+  /** Native per-currency expense plan, read-only reference. */
+  nativePlan: GroupSettlementPlanRow[];
+  convertedPlanMissingCurrencies: string[];
+  convertedPlanNonSharedPaymentCurrencies: string[];
+  convertedPlanUnavailableReason: 'missing-rates' | 'non-shared-payments' | null;
+  canonicalPlanIsIdentity: boolean;
+  hasViewToggle: boolean;
+  /** Canonical plan alias for existing callers. */
   plan: GroupSettlementPlanRow[];
   payments: GroupLedgerPaymentRow[];
   /** Active share links created by the viewer for this group. */
@@ -510,9 +536,10 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
   if (!group || !ledgerData) return null;
 
   const sharedCurrency = group.sharedCurrency || ledgerData.sharedCurrency;
-  const ratesMap = await resolveGroupCurrencyRates(ledgerData.expenses, sharedCurrency, undefined, [
-    ...ledgerData.ledger.positions.keys(),
-  ]);
+  const { converted, rates: ratesMap } = await resolveGroupConvertedPlan({
+    ...ledgerData,
+    sharedCurrency,
+  });
   const rates: Record<string, GroupCurrencyRate | null> = {};
   for (const [currency, entry] of ratesMap) rates[currency] = entry;
   const viewerMembership = group.members.find((m) => m.userId === userId);
@@ -528,7 +555,13 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     .filter((m) => m.userId !== userId && isAccountBackedMember(m.user))
     .map((m) => ({ id: m.user.id, name: m.user.name }));
 
-  const plan = ledgerData.ledger.plan;
+  const convertedPlan = converted.ok ? converted.plan : null;
+  const nativePlan = converted.nativePlan;
+  const plan = convertedPlan ?? [];
+  const openTransferCount = convertedPlan ? convertedPlan.length : nativePlan.length;
+  const convertedPositions = converted.ok
+    ? (converted.positions.get(sharedCurrency) ?? new Map<string, number>())
+    : null;
 
   return {
     id: group.id,
@@ -546,8 +579,8 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
       createdAt: i.createdAt,
     })),
     expenseCount: ledgerData.expenses.length,
-    openTransferCount: plan.length,
-    unsettledCount: plan.length,
+    openTransferCount,
+    unsettledCount: openTransferCount,
     sharedCurrency,
     rates,
     sharedCurrencyRates: rates,
@@ -558,7 +591,17 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
       userId,
       sharedCurrency,
       ratesMap,
+      convertedPositions,
     ),
+    convertedPlan,
+    nativePlan,
+    convertedPlanMissingCurrencies: converted.ok ? [] : converted.missingCurrencies,
+    convertedPlanNonSharedPaymentCurrencies: converted.ok
+      ? []
+      : converted.nonSharedPaymentCurrencies,
+    convertedPlanUnavailableReason: converted.ok ? null : converted.reason,
+    canonicalPlanIsIdentity: converted.isIdentity,
+    hasViewToggle: !converted.isIdentity,
     plan,
     payments: ledgerData.payments,
     sharedPlanLinks,

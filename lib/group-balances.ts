@@ -42,6 +42,7 @@ export function summarizeGroupBalances(
   viewerId: string,
   sharedCurrency: string,
   rates: ReadonlyMap<string, GroupCurrencyRate | null>,
+  convertedPositions?: ReadonlyMap<string, number> | null,
 ): GroupBalances {
   const unconverted = new Set<string>();
   let total = new Prisma.Decimal(0);
@@ -63,21 +64,33 @@ export function summarizeGroupBalances(
   let owedToViewer = new Prisma.Decimal(0);
   let viewerOwes = new Prisma.Decimal(0);
 
-  for (const [currency, positions] of ledger.positions) {
-    const convertedForCurrency = (cents: number) =>
-      convertCentsToShared(cents, currency, sharedCurrency, rates);
-    for (const [userId, cents] of positions) {
+  if (convertedPositions) {
+    for (const [userId, cents] of convertedPositions) {
       if (cents === 0) continue;
-      const converted = convertedForCurrency(cents);
-      if (converted === null) {
-        unconverted.add(currency);
-        continue;
-      }
-      const amount = new Prisma.Decimal(converted).div(100);
-      memberNets.set(userId, (memberNets.get(userId) ?? new Prisma.Decimal(0)).add(amount));
+      const amount = new Prisma.Decimal(cents).div(100);
+      memberNets.set(userId, amount);
       if (userId === viewerId) {
-        if (cents > 0) owedToViewer = owedToViewer.add(amount);
-        else viewerOwes = viewerOwes.add(amount.abs());
+        if (cents > 0) owedToViewer = amount;
+        else viewerOwes = amount.abs();
+      }
+    }
+  } else {
+    for (const [currency, positions] of ledger.positions) {
+      const convertedForCurrency = (cents: number) =>
+        convertCentsToShared(cents, currency, sharedCurrency, rates);
+      for (const [userId, cents] of positions) {
+        if (cents === 0) continue;
+        const converted = convertedForCurrency(cents);
+        if (converted === null) {
+          unconverted.add(currency);
+          continue;
+        }
+        const amount = new Prisma.Decimal(converted).div(100);
+        memberNets.set(userId, (memberNets.get(userId) ?? new Prisma.Decimal(0)).add(amount));
+        if (userId === viewerId) {
+          if (cents > 0) owedToViewer = owedToViewer.add(amount);
+          else viewerOwes = viewerOwes.add(amount.abs());
+        }
       }
     }
   }

@@ -56,6 +56,7 @@ function input(overrides: Partial<GroupPlanShareSnapshotInput> = {}): GroupPlanS
     expenses: [],
     plan: [],
     rates: new Map(),
+    planView: 'converted',
     ...overrides,
   };
 }
@@ -383,6 +384,58 @@ describe('buildGroupPlanShareSnapshot', () => {
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
     expect(a.sharedAt).toBe('2026-12-31T04:00:00.000Z');
     expect(a.expiresAt).toBe('2027-01-03T04:00:00.000Z');
+    expect(a.version).toBe(2);
+    expect(a.planView).toBe('converted');
+  });
+
+  it('records a native view snapshot with per-currency rows and no converted noise', () => {
+    const snapshot = buildGroupPlanShareSnapshot(
+      input({
+        planView: 'native',
+        plan: [row('u-tam', 'u-chel', 'USD', 4000), row('u-tam', 'u-angel', 'HKD', 19600)],
+        rates: new Map([['USD', { rate: '7.8', toCurrency: 'HKD' }]]),
+      }),
+    );
+
+    expect(snapshot.version).toBe(2);
+    expect(snapshot.planView).toBe('native');
+    expect(snapshot.plan.map((row) => row.convertedCents)).toEqual([null, null]);
+    expect(snapshot.receiverConvertedTotals).toEqual([]);
+    expect(snapshot.receiverTotals).toEqual([
+      { name: 'Angel Lee', currency: 'HKD', amountCents: 19600 },
+      { name: 'Chelsea Min', currency: 'USD', amountCents: 4000 },
+    ]);
+
+    const message = buildGroupPlanShareMessage(snapshot, 'https://stewards.example/share/tok');
+    expect(message).toContain('Tamara Yustian → Chelsea Min: US$40.00\n');
+    expect(message).toContain('Tamara Yustian → Angel Lee: HK$196.00');
+    expect(message).not.toContain('≈');
+    expect(message).toContain('Chelsea Min: US$40.00');
+    expect(message).toContain('Angel Lee: HK$196.00');
+  });
+
+  it('renders a converted snapshot with one shared currency and no approximation noise', () => {
+    const snapshot = buildGroupPlanShareSnapshot(
+      input({
+        planView: 'converted',
+        sharedCurrency: 'USD',
+        plan: [row('u-tam', 'u-chel', 'USD', 1000)],
+        rates: new Map(),
+      }),
+    );
+
+    expect(snapshot.plan).toEqual([
+      {
+        debtorName: 'Tamara Yustian',
+        creditorName: 'Chelsea Min',
+        currency: 'USD',
+        amountCents: 1000,
+        convertedCents: 1000,
+      },
+    ]);
+    const message = buildGroupPlanShareMessage(snapshot, 'https://stewards.example/share/tok');
+    expect(message).toContain('Tamara Yustian → Chelsea Min: US$10.00\n');
+    expect(message).not.toContain('≈');
   });
 });
 

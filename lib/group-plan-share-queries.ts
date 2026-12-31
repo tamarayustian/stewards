@@ -42,7 +42,10 @@ const isStringArray = (
  */
 export function parseGroupPlanShareSnapshot(value: unknown): GroupPlanShareSnapshot | null {
   if (!isRecord(value)) return null;
-  if (value.version !== 1) return null;
+  if (value.version !== 1 && value.version !== 2) return null;
+  if (value.version === 2 && value.planView !== 'converted' && value.planView !== 'native') {
+    return null;
+  }
   if (
     !isString(value.groupName) ||
     !isString(value.sharedCurrency) ||

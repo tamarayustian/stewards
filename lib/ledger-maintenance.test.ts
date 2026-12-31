@@ -436,6 +436,40 @@ describe('groupSettlementViolations', () => {
     ]);
   });
 
+  it('flags a group payment whose currency differs from the group shared currency', () => {
+    expect(
+      groupSettlementViolations({
+        id: 'g1',
+        groupId: 'group-1',
+        pinnedSplitId: null,
+        allocationCount: 0,
+        currency: 'USD',
+        sharedCurrency: 'HKD',
+      }),
+    ).toEqual(['settlement g1: group payment currency USD must match group shared currency HKD']);
+    expect(
+      groupSettlementViolations({
+        id: 'g1',
+        groupId: 'group-1',
+        pinnedSplitId: null,
+        allocationCount: 0,
+        currency: 'HKD',
+        sharedCurrency: 'HKD',
+      }),
+    ).toEqual([]);
+    expect(
+      groupSettlementViolations({
+        id: 'g1',
+        groupId: 'group-1',
+        pinnedSplitId: null,
+        allocationCount: 0,
+        currency: 'USD',
+        sharedCurrency: 'HKD',
+        deleted: true,
+      }),
+    ).toEqual([]);
+  });
+
   it('ignores direct payments', () => {
     expect(
       groupSettlementViolations({

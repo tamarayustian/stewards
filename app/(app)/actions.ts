@@ -22,8 +22,8 @@ import { isFutureExpenseDate, parseExpenseDate } from '@/lib/expense-date';
 import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { ineligibleNewParticipants, normalizeParticipantIds } from '@/lib/expense-participants';
 import { fetchExchangeRateServer } from '@/lib/rates-server';
-import { resolveGroupCurrencyRates } from '@/lib/group-currency-rates';
-import { buildGroupPlanShareSnapshot } from '@/lib/group-plan-share';
+import { resolveGroupConvertedPlan } from '@/lib/group-converted-plan-server';
+import { buildGroupPlanShareSnapshot, type GroupPlanView } from '@/lib/group-plan-share';
 import { createShareToken } from '@/lib/group-plan-share-queries';
 import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
 import { loadGroupLedgerData } from '@/lib/group-ledger-queries';
@@ -43,6 +43,18 @@ import { rebuildPairAllocations, resetPayerSelfSplit, toCents } from '@/lib/sett
 /** One wording for every owner-only rejection, so the UI can surface it verbatim. */
 function ownerOnly(action: string) {
   return { ok: false as const, error: `Only the group owner can ${action}.` };
+}
+
+function convertedPlanUnavailableError(
+  converted: Extract<
+    Awaited<ReturnType<typeof resolveGroupConvertedPlan>>['converted'],
+    { ok: false }
+  >,
+): string {
+  if (converted.reason === 'missing-rates') {
+    return `Converted plan unavailable — missing rate for ${converted.missingCurrencies.join(', ')}.`;
+  }
+  return 'Converted plan unavailable — clear legacy group payments in another currency first.';
 }
 
 function buildExpenseSplits(
@@ -407,7 +419,11 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
       if (!data) {
         return { ok: false as const, error: 'Group not found.' };
       }
-      if (data.ledger.plan.length > 0) {
+      const { converted } = await resolveGroupConvertedPlan(data);
+      if (!converted.ok) {
+        return { ok: false as const, error: convertedPlanUnavailableError(converted) };
+      }
+      if (converted.plan.length > 0) {
         return { ok: false as const, error: 'Settle up before deleting this group.' };
       }
 
@@ -840,13 +856,15 @@ export async function settleAll() {
       for (const { id } of groups) {
         const data = await loadGroupLedgerData(tx, id);
         if (!data) continue;
-        for (const row of data.ledger.plan) {
+        const { converted } = await resolveGroupConvertedPlan(data);
+        if (!converted.ok) continue;
+        for (const row of converted.plan) {
           if (row.debtorId !== user.id) continue;
           await writeGroupSettlement(tx, {
             fromUserId: user.id,
             toUserId: row.creditorId,
             amountCents: row.amountCents,
-            currency: row.currency,
+            currency: data.sharedCurrency,
             occurredAt,
             note: null,
             groupId: id,
@@ -1149,11 +1167,19 @@ export async function settleGroupTransfer(_prev: unknown, formData: FormData) {
       const data = await loadGroupLedgerData(tx, groupId);
       if (!data) return { ok: false as const, error: 'Group not found.' };
 
-      const row = data.ledger.plan.find(
+      const { converted } = await resolveGroupConvertedPlan(data);
+      if (!converted.ok) {
+        return { ok: false as const, error: convertedPlanUnavailableError(converted) };
+      }
+      if (currency !== data.sharedCurrency) {
+        return { ok: false as const, error: 'Settle in the group shared currency.' };
+      }
+
+      const row = converted.plan.find(
         (candidate) =>
           candidate.debtorId === debtorId &&
           candidate.creditorId === creditorId &&
-          candidate.currency === currency,
+          candidate.currency === data.sharedCurrency,
       );
       if (!row || row.amountCents <= 0) {
         return { ok: false as const, error: 'Nothing to settle there.' };
@@ -1166,7 +1192,7 @@ export async function settleGroupTransfer(_prev: unknown, formData: FormData) {
         fromUserId: debtorId,
         toUserId: creditorId,
         amountCents: row.amountCents,
-        currency: row.currency,
+        currency: data.sharedCurrency,
         occurredAt: new Date(),
         note,
         groupId,
@@ -1741,6 +1767,15 @@ export async function updateGroupSharedCurrency(_prev: unknown, formData: FormDa
       if (locked.group.archivedAt) {
         return { ok: false as const, error: 'Unarchive this group to change its currency.' };
       }
+      const activeGroupPayments = await tx.settlement.count({
+        where: { groupId, deletedAt: null },
+      });
+      if (activeGroupPayments > 0) {
+        return {
+          ok: false as const,
+          error: 'Settle up before changing the shared currency.',
+        };
+      }
 
       await tx.group.update({ where: { id: groupId }, data: { sharedCurrency: currency } });
       return { ok: true as const };
@@ -1758,6 +1793,11 @@ export async function shareGroupPlan(_prev: unknown, formData: FormData) {
   if (!user) redirect('/login');
 
   const groupId = (formData.get('groupId') as string) || '';
+  const rawPlanView = ((formData.get('planView') as string) || 'converted').trim();
+  if (rawPlanView !== 'converted' && rawPlanView !== 'native') {
+    return { error: 'Invalid plan view.' };
+  }
+  const planView: GroupPlanView = rawPlanView;
 
   const result = await db.$transaction(
     async (tx) => {
@@ -1770,12 +1810,16 @@ export async function shareGroupPlan(_prev: unknown, formData: FormData) {
         return { ok: false as const, error: 'Add an expense before sharing this group.' };
       }
 
-      const rates = await resolveGroupCurrencyRates(
-        ledgerData.expenses,
-        ledgerData.sharedCurrency,
-        undefined,
-        ledgerData.ledger.plan.map((row) => row.currency),
-      );
+      const { converted, rates } = await resolveGroupConvertedPlan(ledgerData);
+      let plan;
+      if (planView === 'converted') {
+        if (!converted.ok) {
+          return { ok: false as const, error: convertedPlanUnavailableError(converted) };
+        }
+        plan = converted.plan;
+      } else {
+        plan = converted.nativePlan;
+      }
       const now = new Date();
       const expiresAt = new Date(now.getTime() + 72 * 60 * 60 * 1000);
       const token = createShareToken();
@@ -1787,8 +1831,9 @@ export async function shareGroupPlan(_prev: unknown, formData: FormData) {
         memberIds: ledgerData.memberIds,
         names: ledgerData.names,
         expenses: ledgerData.snapshotExpenses,
-        plan: ledgerData.ledger.plan,
+        plan,
         rates,
+        planView,
       });
 
       await tx.groupPlanShare.create({

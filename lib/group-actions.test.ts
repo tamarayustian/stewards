@@ -104,6 +104,7 @@ type Tx = {
     create: ReturnType<typeof vi.fn>;
     findMany: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
+    count: ReturnType<typeof vi.fn>;
   };
   settlementAllocation: {
     findMany: ReturnType<typeof vi.fn>;
@@ -232,6 +233,7 @@ function makeTx(options: {
       create: vi.fn().mockResolvedValue(settlementRow()),
       findMany: vi.fn().mockResolvedValue([]),
       update: vi.fn().mockResolvedValue(settlementRow({ deletedAt: new Date() })),
+      count: vi.fn().mockResolvedValue(0),
     },
     settlementAllocation: {
       findMany: vi.fn().mockResolvedValue([]),
@@ -915,6 +917,19 @@ describe('updateGroupSharedCurrency', () => {
     });
     expect(fake.db.$transaction).not.toHaveBeenCalled();
   });
+
+  it('blocks changing currency once the group has an active payment', async () => {
+    const tx = useTransaction(makeTx({ role: 'owner' }));
+    tx.settlement.count.mockResolvedValue(1);
+
+    await expect(updateGroupSharedCurrency(undefined, form())).resolves.toEqual({
+      error: 'Settle up before changing the shared currency.',
+    });
+    expect(tx.settlement.count).toHaveBeenCalledWith({
+      where: { groupId: GROUP, deletedAt: null },
+    });
+    expect(tx.group.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('shareGroupPlan', () => {
@@ -956,7 +971,8 @@ describe('shareGroupPlan', () => {
     });
     expect(saved.snapshot).toEqual(result.snapshot);
     expect(result.snapshot).toMatchObject({
-      version: 1,
+      version: 2,
+      planView: 'converted',
       groupName: 'Trip',
       sharedCurrency: 'USD',
     });
@@ -970,8 +986,8 @@ describe('shareGroupPlan', () => {
       {
         debtorName: 'Partner',
         creditorName: 'Owner',
-        currency: 'HKD',
-        amountCents: 600,
+        currency: 'USD',
+        amountCents: 78,
         convertedCents: 78,
       },
     ]);
@@ -992,6 +1008,64 @@ describe('shareGroupPlan', () => {
 
     await expect(shareGroupPlan(undefined, form())).resolves.toMatchObject({ ok: true });
     expect(tx.groupPlanShare.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('freezes the native view when planView is native', async () => {
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({ sharedCurrency: 'USD', expenses: [dinner()] }),
+    );
+
+    const result = await shareGroupPlan(undefined, fd({ groupId: GROUP, planView: 'native' }));
+
+    expect(result).toMatchObject({ ok: true });
+    if (!('snapshot' in result) || !result.snapshot) throw new Error('expected share result');
+    expect(result.snapshot).toMatchObject({
+      version: 2,
+      planView: 'native',
+      sharedCurrency: 'USD',
+    });
+    expect(result.snapshot.plan).toEqual([
+      {
+        debtorName: 'Partner',
+        creditorName: 'Owner',
+        currency: 'HKD',
+        amountCents: 600,
+        convertedCents: null,
+      },
+    ]);
+    expect(result.snapshot.receiverConvertedTotals).toEqual([]);
+  });
+
+  it('rejects an invalid plan view before opening a transaction', async () => {
+    await expect(
+      shareGroupPlan(undefined, fd({ groupId: GROUP, planView: 'other' })),
+    ).resolves.toEqual({ error: 'Invalid plan view.' });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects a converted share when a conversion rate is missing', async () => {
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({
+        sharedCurrency: 'USD',
+        expenses: [
+          {
+            ...ledgerExpense(VIEWER.id, [
+              { userId: VIEWER.id, amount: dec(4) },
+              { userId: PAYER, amount: dec(6) },
+            ]),
+            currency: 'HKD',
+          },
+        ],
+      }),
+    );
+
+    await expect(shareGroupPlan(undefined, form())).resolves.toEqual({
+      error: 'Converted plan unavailable — missing rate for HKD.',
+    });
+    expect(tx.groupPlanShare.create).not.toHaveBeenCalled();
   });
 
   it('rejects a non-member or deleted group before reading the ledger', async () => {
@@ -2289,6 +2363,40 @@ describe('settleAll (member retention)', () => {
     expect(rebuildPairAllocations).not.toHaveBeenCalled();
   });
 
+  it('settles converted group rows in the group shared currency', async () => {
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.$queryRaw.mockResolvedValue([{ id: GROUP }]);
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({
+        sharedCurrency: 'USD',
+        expenses: [
+          {
+            ...ledgerExpense(PAYER, [
+              { userId: PAYER, amount: dec(40) },
+              { userId: VIEWER.id, amount: dec(60) },
+            ]),
+            currency: 'HKD',
+            rate: '0.13',
+            rateToCurrency: 'USD',
+          },
+        ],
+      }),
+    );
+
+    await settleAll();
+
+    expect(tx.settlement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        fromUserId: VIEWER.id,
+        toUserId: PAYER,
+        amount: dec('7.8'),
+        currency: 'USD',
+        groupId: GROUP,
+        pinnedSplitId: null,
+      }),
+    });
+  });
+
   it('records both direct and group settlements, then writes nothing on a second run', async () => {
     const tx = useTransaction(makeTx({ role: 'member' }));
     tx.$queryRaw.mockResolvedValue([{ id: GROUP }]);
@@ -2441,6 +2549,122 @@ describe('settleGroupTransfer', () => {
 
     await expect(settleGroupTransfer(undefined, form())).resolves.toEqual({ ok: true });
     expect(tx.settlement.create).toHaveBeenCalled();
+  });
+
+  it('settles the converted canonical row in the group shared currency', async () => {
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({
+        sharedCurrency: 'USD',
+        expenses: [
+          {
+            ...ledgerExpense(PAYER, [
+              { userId: PAYER, amount: dec(40) },
+              { userId: VIEWER.id, amount: dec(60) },
+            ]),
+            currency: 'HKD',
+            rate: '0.13',
+            rateToCurrency: 'USD',
+          },
+        ],
+      }),
+    );
+
+    await expect(settleGroupTransfer(undefined, form({ currency: 'USD' }))).resolves.toEqual({
+      ok: true,
+    });
+    expect(tx.settlement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        fromUserId: VIEWER.id,
+        toUserId: PAYER,
+        amount: dec('7.8'),
+        currency: 'USD',
+        groupId: GROUP,
+      }),
+    });
+  });
+
+  it('rejects a native read-only row in another currency', async () => {
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({
+        sharedCurrency: 'USD',
+        expenses: [
+          {
+            ...ledgerExpense(PAYER, [
+              { userId: PAYER, amount: dec(40) },
+              { userId: VIEWER.id, amount: dec(60) },
+            ]),
+            currency: 'HKD',
+            rate: '0.13',
+            rateToCurrency: 'USD',
+          },
+        ],
+      }),
+    );
+
+    await expect(settleGroupTransfer(undefined, form({ currency: 'HKD' }))).resolves.toEqual({
+      error: 'Settle in the group shared currency.',
+    });
+    expect(tx.settlement.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects settling when a conversion rate is missing', async () => {
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({
+        sharedCurrency: 'USD',
+        expenses: [
+          {
+            ...ledgerExpense(PAYER, [
+              { userId: PAYER, amount: dec(40) },
+              { userId: VIEWER.id, amount: dec(60) },
+            ]),
+            currency: 'HKD',
+          },
+        ],
+      }),
+    );
+
+    await expect(settleGroupTransfer(undefined, form({ currency: 'USD' }))).resolves.toEqual({
+      error: 'Converted plan unavailable — missing rate for HKD.',
+    });
+    expect(tx.settlement.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects settling while a legacy non-shared group payment exists', async () => {
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({
+        sharedCurrency: 'USD',
+        expenses: [
+          {
+            ...ledgerExpense(PAYER, [
+              { userId: PAYER, amount: dec(40) },
+              { userId: VIEWER.id, amount: dec(60) },
+            ]),
+            currency: 'USD',
+          },
+        ],
+        settlements: [
+          {
+            id: 'legacy-payment',
+            fromUserId: VIEWER.id,
+            toUserId: PAYER,
+            amount: dec(1),
+            currency: 'HKD',
+            occurredAt: new Date('2026-01-15T00:00:00.000Z'),
+            note: null,
+          },
+        ],
+      }),
+    );
+
+    await expect(settleGroupTransfer(undefined, form({ currency: 'USD' }))).resolves.toEqual({
+      error: 'Converted plan unavailable — clear legacy group payments in another currency first.',
+    });
+    expect(tx.settlement.create).not.toHaveBeenCalled();
   });
 
   it('rejects an unrelated member without writing', async () => {

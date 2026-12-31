@@ -58,7 +58,7 @@ const UNKNOWN_MEMBER = 'Unknown member';
 
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-function addPosition(
+export function addGroupPosition(
   byCurrency: Map<string, Map<string, number>>,
   currency: string,
   userId: string,
@@ -78,36 +78,11 @@ type Balance = { id: string; name: string; cents: number };
 const compareBalances = (a: Balance, b: Balance): number =>
   b.cents - a.cents || compareText(a.name, b.name) || compareText(a.id, b.id);
 
-export function buildGroupLedger(input: GroupLedgerInput): GroupLedger {
-  const { expenses, names } = input;
-  const payments = input.payments ?? [];
-
-  const currencies = new Set<string>();
-  const rawPositions = new Map<string, Map<string, number>>();
-
-  for (const expense of expenses) {
-    currencies.add(expense.currency);
-
-    for (const split of expense.splits) {
-      // The payer's own share is never a debt, whatever its amount.
-      if (split.userId === expense.paidById) continue;
-      const cents = toCents(split.amount);
-      if (cents === 0) continue;
-      addPosition(rawPositions, expense.currency, split.userId, -cents);
-      addPosition(rawPositions, expense.currency, expense.paidById, cents);
-    }
-  }
-
-  for (const payment of payments) {
-    currencies.add(payment.currency);
-    if (payment.fromUserId === payment.toUserId) continue;
-    const cents = toCents(payment.amount);
-    if (cents === 0) continue;
-    addPosition(rawPositions, payment.currency, payment.fromUserId, cents);
-    addPosition(rawPositions, payment.currency, payment.toUserId, -cents);
-  }
-
-  const orderedCurrencies = [...currencies].sort(compareText);
+export function simplifyGroupPositions(
+  rawPositions: Map<string, Map<string, number>>,
+  names: ReadonlyMap<string, string>,
+): GroupLedger {
+  const orderedCurrencies = [...rawPositions.keys()].sort(compareText);
   const nameOf = (id: string) => names.get(id) ?? UNKNOWN_MEMBER;
 
   const positions = new Map<string, Map<string, number>>();
@@ -167,4 +142,34 @@ export function buildGroupLedger(input: GroupLedgerInput): GroupLedger {
   );
 
   return { positions, plan };
+}
+
+export function buildGroupLedger(input: GroupLedgerInput): GroupLedger {
+  const { expenses, names } = input;
+  const payments = input.payments ?? [];
+
+  const rawPositions = new Map<string, Map<string, number>>();
+
+  for (const expense of expenses) {
+    if (!rawPositions.has(expense.currency)) rawPositions.set(expense.currency, new Map());
+    for (const split of expense.splits) {
+      // The payer's own share is never a debt, whatever its amount.
+      if (split.userId === expense.paidById) continue;
+      const cents = toCents(split.amount);
+      if (cents === 0) continue;
+      addGroupPosition(rawPositions, expense.currency, split.userId, -cents);
+      addGroupPosition(rawPositions, expense.currency, expense.paidById, cents);
+    }
+  }
+
+  for (const payment of payments) {
+    if (!rawPositions.has(payment.currency)) rawPositions.set(payment.currency, new Map());
+    if (payment.fromUserId === payment.toUserId) continue;
+    const cents = toCents(payment.amount);
+    if (cents === 0) continue;
+    addGroupPosition(rawPositions, payment.currency, payment.fromUserId, cents);
+    addGroupPosition(rawPositions, payment.currency, payment.toUserId, -cents);
+  }
+
+  return simplifyGroupPositions(rawPositions, names);
 }

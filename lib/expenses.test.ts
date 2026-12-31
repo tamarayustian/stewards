@@ -725,6 +725,18 @@ describe('getGroup', () => {
     expect(group!.viewerCurrency).toBe('HKD');
     expect(group!.sharedPlanLinks).toEqual([]);
     expect(group!.balances.unconvertedCurrencies).toEqual([]);
+    expect(group!.convertedPlan).toEqual(group!.plan);
+    expect(group!.nativePlan.map((row) => [row.debtorId, row.creditorId, row.amountCents])).toEqual(
+      [
+        [ALEX, SAM, 25_00],
+        [ME, SAM, 25_00],
+      ],
+    );
+    expect(group!.convertedPlanMissingCurrencies).toEqual([]);
+    expect(group!.convertedPlanNonSharedPaymentCurrencies).toEqual([]);
+    expect(group!.convertedPlanUnavailableReason).toBeNull();
+    expect(group!.canonicalPlanIsIdentity).toBe(true);
+    expect(group!.hasViewToggle).toBe(false);
   });
 
   it('computes balances in the group shared currency and only lists the viewer active links', async () => {
@@ -804,10 +816,113 @@ describe('getGroup', () => {
     expect(group!.balances.total.toFixed(2)).toBe('113.00');
     expect(group!.balances.memberNets.get(ME)?.toFixed(2)).toBe('-43.50');
     expect(group!.balances.memberNets.get(ALEX)?.toFixed(2)).toBe('43.50');
-    expect(group!.balances.viewerOwes.toFixed(2)).toBe('50.00');
-    expect(group!.balances.owedToViewer.toFixed(2)).toBe('6.50');
+    expect(group!.balances.viewerOwes.toFixed(2)).toBe('43.50');
+    expect(group!.balances.owedToViewer.toFixed(2)).toBe('0.00');
     expect(group!.sharedPlanLinks.map((link) => link.token)).toEqual(['active-token']);
     expect(group!.sharedPlanLinks[0].snapshot).toEqual(shareSnapshot);
+    expect(group!.convertedPlan).toEqual([
+      {
+        debtorId: ME,
+        debtorName: 'Me',
+        creditorId: ALEX,
+        creditorName: 'Alex',
+        currency: 'USD',
+        amountCents: 43_50,
+      },
+    ]);
+    expect(group!.nativePlan).toEqual([
+      {
+        debtorId: ALEX,
+        debtorName: 'Alex',
+        creditorId: ME,
+        creditorName: 'Me',
+        currency: 'HKD',
+        amountCents: 50_00,
+      },
+      {
+        debtorId: ME,
+        debtorName: 'Me',
+        creditorId: ALEX,
+        creditorName: 'Alex',
+        currency: 'USD',
+        amountCents: 50_00,
+      },
+    ]);
+    expect(group!.plan).toEqual(group!.convertedPlan);
+    expect(group!.openTransferCount).toBe(1);
+    expect(group!.canonicalPlanIsIdentity).toBe(false);
+    expect(group!.hasViewToggle).toBe(true);
+    expect(group!.convertedPlanUnavailableReason).toBeNull();
+  });
+
+  it('marks the converted plan unavailable when a rate is missing, keeping the native plan', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'USD',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'HKD',
+          splits: [
+            { userId: ME, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+
+    const group = await getGroup('trip', ME);
+
+    expect(group).not.toBeNull();
+    expect(group!.convertedPlan).toBeNull();
+    expect(group!.plan).toEqual([]);
+    expect(group!.nativePlan).toEqual([
+      {
+        debtorId: ME,
+        debtorName: 'Me',
+        creditorId: ALEX,
+        creditorName: 'Alex',
+        currency: 'HKD',
+        amountCents: 50_00,
+      },
+    ]);
+    expect(group!.convertedPlanMissingCurrencies).toEqual(['HKD']);
+    expect(group!.convertedPlanUnavailableReason).toBe('missing-rates');
+    expect(group!.openTransferCount).toBe(1);
+    expect(group!.hasViewToggle).toBe(true);
+  });
+
+  it('marks the converted plan unavailable when a legacy group payment uses another currency', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'USD',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'USD',
+          splits: [
+            { userId: ME, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+      settlements: [{ fromUserId: ME, toUserId: ALEX, amount: '10.00', currency: 'HKD' }],
+    });
+
+    const group = await getGroup('trip', ME);
+
+    expect(group).not.toBeNull();
+    expect(group!.convertedPlan).toBeNull();
+    expect(group!.convertedPlanUnavailableReason).toBe('non-shared-payments');
+    expect(group!.convertedPlanNonSharedPaymentCurrencies).toEqual(['HKD']);
+    expect(group!.nativePlan).toHaveLength(1);
   });
 });
 

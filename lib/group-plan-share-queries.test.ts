@@ -100,6 +100,7 @@ describe('parseGroupPlanShareSnapshot', () => {
   it('accepts a valid v1 snapshot and rejects malformed shapes', () => {
     expect(parseGroupPlanShareSnapshot(snapshot)).toEqual(snapshot);
     expect(parseGroupPlanShareSnapshot({ ...snapshot, version: 2 })).toBeNull();
+    expect(parseGroupPlanShareSnapshot({ ...snapshot, version: 99 })).toBeNull();
     expect(parseGroupPlanShareSnapshot({ ...snapshot, plan: 'nope' })).toBeNull();
     expect(
       parseGroupPlanShareSnapshot({
@@ -109,6 +110,15 @@ describe('parseGroupPlanShareSnapshot', () => {
     ).toBeNull();
     expect(parseGroupPlanShareSnapshot({ ...snapshot, rates: { HKD: { rate: 1 } } })).toBeNull();
     expect(parseGroupPlanShareSnapshot(null)).toBeNull();
+  });
+
+  it('accepts a v2 snapshot with a valid planView and rejects an invalid one', () => {
+    const v2 = { ...snapshot, version: 2, planView: 'converted' };
+    expect(parseGroupPlanShareSnapshot(v2)).toEqual(v2);
+    expect(
+      parseGroupPlanShareSnapshot({ ...snapshot, version: 2, planView: 'native' }),
+    ).toMatchObject({ version: 2, planView: 'native' });
+    expect(parseGroupPlanShareSnapshot({ ...snapshot, version: 2, planView: 'other' })).toBeNull();
   });
 });
 

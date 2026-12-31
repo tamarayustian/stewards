@@ -57,7 +57,9 @@ export type GroupPlanShareReceiverConvertedTotal = {
   convertedCents: number | null;
 };
 
-export type GroupPlanShareSnapshot = {
+export type GroupPlanView = 'converted' | 'native';
+
+export type GroupPlanShareSnapshotV1 = {
   version: 1;
   groupName: string;
   sharedCurrency: string;
@@ -71,6 +73,13 @@ export type GroupPlanShareSnapshot = {
   receiverConvertedTotals: GroupPlanShareReceiverConvertedTotal[];
 };
 
+export type GroupPlanShareSnapshotV2 = Omit<GroupPlanShareSnapshotV1, 'version'> & {
+  version: 2;
+  planView: GroupPlanView;
+};
+
+export type GroupPlanShareSnapshot = GroupPlanShareSnapshotV1 | GroupPlanShareSnapshotV2;
+
 export type GroupPlanShareSnapshotInput = {
   groupName: string;
   sharedCurrency: string;
@@ -81,6 +90,7 @@ export type GroupPlanShareSnapshotInput = {
   expenses: readonly GroupPlanShareExpense[];
   plan: readonly GroupPlanShareRow[];
   rates: ReadonlyMap<string, GroupCurrencyRate | null>;
+  planView: GroupPlanView;
 };
 
 const UNKNOWN_MEMBER = 'Unknown member';
@@ -141,7 +151,7 @@ function buildLabels(input: GroupPlanShareSnapshotInput) {
 
 export function buildGroupPlanShareSnapshot(
   input: GroupPlanShareSnapshotInput,
-): GroupPlanShareSnapshot {
+): GroupPlanShareSnapshotV2 {
   const labels = buildLabels(input);
   const labelOf = (id: string, fallback?: string) => labels.get(id) ?? fallback ?? UNKNOWN_MEMBER;
 
@@ -173,17 +183,15 @@ export function buildGroupPlanShareSnapshot(
       .sort((a, b) => compareText(a.name, b.name)),
   }));
 
+  const isNative = input.planView === 'native';
   const plan: GroupPlanShareSnapshotPlanRow[] = input.plan.map((row) => ({
     debtorName: labelOf(row.debtorId, row.debtorName),
     creditorName: labelOf(row.creditorId, row.creditorName),
     currency: row.currency,
     amountCents: row.amountCents,
-    convertedCents: sharedCurrencyCents(
-      row.amountCents,
-      row.currency,
-      input.sharedCurrency,
-      input.rates,
-    ),
+    convertedCents: isNative
+      ? null
+      : sharedCurrencyCents(row.amountCents, row.currency, input.sharedCurrency, input.rates),
   }));
 
   const rateKeys = [...new Set([...input.rates.keys(), input.sharedCurrency])].sort(compareText);
@@ -222,17 +230,18 @@ export function buildGroupPlanShareSnapshot(
   }
   receiverTotals.sort((a, b) => compareText(a.name, b.name) || compareText(a.currency, b.currency));
 
-  const receiverConvertedTotals: GroupPlanShareReceiverConvertedTotal[] = [
-    ...convertedByReceiver.entries(),
-  ]
-    .map(([name, entry]) => ({
-      name,
-      convertedCents: entry.unconvertible ? null : entry.total,
-    }))
-    .sort((a, b) => compareText(a.name, b.name));
+  const receiverConvertedTotals: GroupPlanShareReceiverConvertedTotal[] = isNative
+    ? []
+    : [...convertedByReceiver.entries()]
+        .map(([name, entry]) => ({
+          name,
+          convertedCents: entry.unconvertible ? null : entry.total,
+        }))
+        .sort((a, b) => compareText(a.name, b.name));
 
   return {
-    version: 1,
+    version: 2,
+    planView: input.planView,
     groupName: input.groupName,
     sharedCurrency: input.sharedCurrency,
     sharedAt: input.sharedAt.toISOString(),
@@ -278,6 +287,7 @@ function receiverLine(
 
 export function buildGroupPlanShareMessage(snapshot: GroupPlanShareSnapshot, url: string): string {
   const lines: string[] = [`Stewards — ${snapshot.groupName} settlement plan`, ''];
+  const isNativeView = snapshot.version === 2 && snapshot.planView === 'native';
 
   if (snapshot.plan.length === 0) {
     lines.push("Everyone's square — nothing to send.");
@@ -290,9 +300,19 @@ export function buildGroupPlanShareMessage(snapshot: GroupPlanShareSnapshot, url
       lines.push(line);
     }
     lines.push('', 'To receive:');
-    for (const converted of snapshot.receiverConvertedTotals) {
-      const totals = snapshot.receiverTotals.filter((total) => total.name === converted.name);
-      lines.push(receiverLine(snapshot, converted.name, totals, converted));
+    if (isNativeView) {
+      const names = [...new Set(snapshot.receiverTotals.map((total) => total.name))];
+      for (const name of names) {
+        const totals = snapshot.receiverTotals.filter((total) => total.name === name);
+        lines.push(
+          `${name}: ${totals.map((total) => money(total.amountCents, total.currency)).join(' + ')}`,
+        );
+      }
+    } else {
+      for (const converted of snapshot.receiverConvertedTotals) {
+        const totals = snapshot.receiverTotals.filter((total) => total.name === converted.name);
+        lines.push(receiverLine(snapshot, converted.name, totals, converted));
+      }
     }
   }
 

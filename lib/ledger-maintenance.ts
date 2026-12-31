@@ -352,6 +352,9 @@ export function groupSettlementViolations(settlement: {
   groupId: string | null;
   pinnedSplitId: string | null;
   allocationCount: number;
+  currency?: string;
+  sharedCurrency?: string;
+  deleted?: boolean;
 }): string[] {
   if (settlement.groupId === null) return [];
   const out: string[] = [];
@@ -361,6 +364,16 @@ export function groupSettlementViolations(settlement: {
   if (settlement.allocationCount > 0) {
     out.push(
       `settlement ${settlement.id}: group payment holds ${settlement.allocationCount} allocation(s)`,
+    );
+  }
+  if (
+    !settlement.deleted &&
+    settlement.currency !== undefined &&
+    settlement.sharedCurrency !== undefined &&
+    settlement.currency !== settlement.sharedCurrency
+  ) {
+    out.push(
+      `settlement ${settlement.id}: group payment currency ${settlement.currency} must match group shared currency ${settlement.sharedCurrency}`,
     );
   }
   return out;

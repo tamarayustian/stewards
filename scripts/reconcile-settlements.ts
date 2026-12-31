@@ -163,6 +163,8 @@ async function main(): Promise<void> {
         fromUserId: true,
         toUserId: true,
         groupId: true,
+        currency: true,
+        group: { select: { sharedCurrency: true } },
         pinnedSplitId: true,
         deletedAt: true,
         _count: { select: { allocations: true } },
@@ -248,6 +250,9 @@ async function main(): Promise<void> {
       groupId: row.groupId,
       pinnedSplitId: row.pinnedSplitId,
       allocationCount: row._count.allocations,
+      currency: row.currency,
+      sharedCurrency: row.group?.sharedCurrency,
+      deleted: row.deletedAt !== null,
     });
     if (violations.length > 0) {
       failures += 1;
