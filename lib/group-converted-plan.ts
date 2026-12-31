@@ -53,9 +53,10 @@ const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 
 
 export function buildGroupConvertedPlan(input: GroupConvertedPlanInput): GroupConvertedPlan {
   const payments = input.payments ?? [];
+  const legacyPayments = payments.filter((payment) => payment.currency !== input.sharedCurrency);
   const nativePlan = buildGroupLedger({
     expenses: input.expenses,
-    payments: [],
+    payments: legacyPayments,
     names: input.names,
   }).plan;
 
@@ -64,11 +65,7 @@ export function buildGroupConvertedPlan(input: GroupConvertedPlanInput): GroupCo
     payments.every((payment) => payment.currency === input.sharedCurrency);
 
   const nonSharedPaymentCurrencies = [
-    ...new Set(
-      payments
-        .map((payment) => payment.currency)
-        .filter((currency) => currency !== input.sharedCurrency),
-    ),
+    ...new Set(legacyPayments.map((payment) => payment.currency)),
   ].sort(compareText);
 
   if (nonSharedPaymentCurrencies.length > 0) {

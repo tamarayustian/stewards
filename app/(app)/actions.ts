@@ -22,11 +22,17 @@ import { isFutureExpenseDate, parseExpenseDate } from '@/lib/expense-date';
 import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { ineligibleNewParticipants, normalizeParticipantIds } from '@/lib/expense-participants';
 import { fetchExchangeRateServer } from '@/lib/rates-server';
-import { resolveGroupConvertedPlan } from '@/lib/group-converted-plan-server';
+import type { GroupCurrencyRate } from '@/lib/group-currency';
+import type { GroupConvertedPlanUnavailable } from '@/lib/group-converted-plan';
+import {
+  createCachedRateFetch,
+  prefetchGroupConvertedRates,
+  resolveGroupConvertedPlanWithRates,
+} from '@/lib/group-converted-plan-server';
 import { buildGroupPlanShareSnapshot, type GroupPlanView } from '@/lib/group-plan-share';
 import { createShareToken } from '@/lib/group-plan-share-queries';
 import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
-import { loadGroupLedgerData } from '@/lib/group-ledger-queries';
+import { loadGroupLedgerData, loadGroupLedgersForUser } from '@/lib/group-ledger-queries';
 import { canManageGroup, isAccountBackedMember } from '@/lib/group-roles';
 import { validatePhone } from '@/lib/auth-validation';
 import { parsePaymentDetails } from '@/lib/payments';
@@ -45,16 +51,26 @@ function ownerOnly(action: string) {
   return { ok: false as const, error: `Only the group owner can ${action}.` };
 }
 
-function convertedPlanUnavailableError(
-  converted: Extract<
-    Awaited<ReturnType<typeof resolveGroupConvertedPlan>>['converted'],
-    { ok: false }
-  >,
-): string {
+function convertedPlanUnavailableError(converted: GroupConvertedPlanUnavailable): string {
   if (converted.reason === 'missing-rates') {
     return `Converted plan unavailable — missing rate for ${converted.missingCurrencies.join(', ')}.`;
   }
   return 'Converted plan unavailable — clear legacy group payments in another currency first.';
+}
+
+/**
+ * Prefetch fallback FX rates for one group before a locked transaction. The
+ * unlocked read is scoped to the viewer's membership so non-members trigger no
+ * lookups; the locked transaction rechecks access and recomputes from these
+ * rates without any network I/O.
+ */
+async function prefetchRatesForGroup(
+  groupId: string,
+  userId: string,
+): Promise<Map<string, GroupCurrencyRate | null>> {
+  const data = await loadGroupLedgerData(db, groupId, { memberId: userId });
+  if (!data) return new Map();
+  return prefetchGroupConvertedRates(data);
 }
 
 function buildExpenseSplits(
@@ -402,6 +418,7 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
   }
 
   const groupId = formData.get('groupId') as string;
+  const prefetchedRates = await prefetchRatesForGroup(groupId, user.id);
 
   const result = await db.$transaction(
     async (tx) => {
@@ -414,16 +431,16 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
 
       // Read the simplified ledger after the group lock: a concurrent expense or
       // payment write either commits first (and is visible here) or rejects
-      // after this delete. Deletion is allowed only when every currency is square.
+      // after this delete. Deletion is allowed only when the plan is square; if
+      // conversion is unavailable, the native plan (including legacy native
+      // payments) is the squareness guard so settled legacy groups are not wedged.
       const data = await loadGroupLedgerData(tx, groupId);
       if (!data) {
         return { ok: false as const, error: 'Group not found.' };
       }
-      const { converted } = await resolveGroupConvertedPlan(data);
-      if (!converted.ok) {
-        return { ok: false as const, error: convertedPlanUnavailableError(converted) };
-      }
-      if (converted.plan.length > 0) {
+      const { converted } = resolveGroupConvertedPlanWithRates(data, prefetchedRates);
+      const openRows = converted.ok ? converted.plan : converted.nativePlan;
+      if (openRows.length > 0) {
         return { ok: false as const, error: 'Settle up before deleting this group.' };
       }
 
@@ -840,7 +857,19 @@ export async function settleAll() {
 
   const occurredAt = new Date();
 
-  const settledGroupIds = await db.$transaction(
+  // Prefetch fallback FX rates for the viewer's groups before taking any group
+  // locks: the locked transaction recomputes from these rates and never waits on
+  // the network while holding locks.
+  const prefetchLedgers = await loadGroupLedgersForUser(user.id);
+  const fetchRate = createCachedRateFetch();
+  const prefetchedRatesByGroup = new Map<string, Map<string, GroupCurrencyRate | null>>();
+  await Promise.all(
+    prefetchLedgers.map(async (ledger) => {
+      prefetchedRatesByGroup.set(ledger.id, await prefetchGroupConvertedRates(ledger, fetchRate));
+    }),
+  );
+
+  const { settledGroupIds, skippedGroupNames } = await db.$transaction(
     async (tx) => {
       // Lock the viewer's active groups in sorted id order before reading their
       // ledgers. Two taps queue on the group row and the second recomputes an
@@ -853,11 +882,22 @@ export async function settleAll() {
         FOR UPDATE
       `;
       const groupIds: string[] = [];
+      const skippedGroups: string[] = [];
       for (const { id } of groups) {
         const data = await loadGroupLedgerData(tx, id);
         if (!data) continue;
-        const { converted } = await resolveGroupConvertedPlan(data);
-        if (!converted.ok) continue;
+        const { converted } = resolveGroupConvertedPlanWithRates(
+          data,
+          prefetchedRatesByGroup.get(id) ?? new Map(),
+        );
+        if (!converted.ok) {
+          // Only report a skip when the viewer actually has a native debt the
+          // unavailable converted view prevented us from settling.
+          if (converted.nativePlan.some((row) => row.debtorId === user.id)) {
+            skippedGroups.push(data.name);
+          }
+          continue;
+        }
         for (const row of converted.plan) {
           if (row.debtorId !== user.id) continue;
           await writeGroupSettlement(tx, {
@@ -968,7 +1008,7 @@ export async function settleAll() {
           actorId: user.id,
         });
       }
-      return groupIds;
+      return { settledGroupIds: groupIds, skippedGroupNames: skippedGroups };
     },
     { timeout: 20_000 },
   );
@@ -979,6 +1019,7 @@ export async function settleAll() {
   for (const groupId of settledGroupIds) {
     revalidatePath(`/people/${groupId}`);
   }
+  return { ok: true as const, skippedGroupNames };
 }
 
 // --- Settlement ledger -------------------------------------------------------
@@ -1159,6 +1200,8 @@ export async function settleGroupTransfer(_prev: unknown, formData: FormData) {
     return { error: 'Nothing to settle there.' };
   }
 
+  const prefetchedRates = await prefetchRatesForGroup(groupId, user.id);
+
   const result = await db.$transaction(
     async (tx) => {
       const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
@@ -1167,7 +1210,7 @@ export async function settleGroupTransfer(_prev: unknown, formData: FormData) {
       const data = await loadGroupLedgerData(tx, groupId);
       if (!data) return { ok: false as const, error: 'Group not found.' };
 
-      const { converted } = await resolveGroupConvertedPlan(data);
+      const { converted } = resolveGroupConvertedPlanWithRates(data, prefetchedRates);
       if (!converted.ok) {
         return { ok: false as const, error: convertedPlanUnavailableError(converted) };
       }
@@ -1798,6 +1841,7 @@ export async function shareGroupPlan(_prev: unknown, formData: FormData) {
     return { error: 'Invalid plan view.' };
   }
   const planView: GroupPlanView = rawPlanView;
+  const prefetchedRates = await prefetchRatesForGroup(groupId, user.id);
 
   const result = await db.$transaction(
     async (tx) => {
@@ -1810,7 +1854,7 @@ export async function shareGroupPlan(_prev: unknown, formData: FormData) {
         return { ok: false as const, error: 'Add an expense before sharing this group.' };
       }
 
-      const { converted, rates } = await resolveGroupConvertedPlan(ledgerData);
+      const { converted, rates } = resolveGroupConvertedPlanWithRates(ledgerData, prefetchedRates);
       let plan;
       if (planView === 'converted') {
         if (!converted.ok) {

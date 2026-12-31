@@ -2,8 +2,9 @@ import { Prisma } from '@/lib/generated/prisma/client';
 import { describe, expect, it } from 'vitest';
 
 import type { GroupCurrencyRate } from './group-currency';
+import { buildGroupConvertedPlan } from './group-converted-plan';
 import { summarizeGroupBalances, type GroupExpenseRow } from './group-balances';
-import { buildGroupLedger, type GroupLedgerExpense, type GroupLedgerPayment } from './group-ledger';
+import type { GroupLedgerExpense, GroupLedgerPayment } from './group-ledger';
 
 const d = (n: string) => new Prisma.Decimal(n);
 
@@ -44,11 +45,6 @@ function summarize(
   payments: GroupLedgerPayment[] = [],
   rates?: ReadonlyMap<string, GroupCurrencyRate | null>,
 ) {
-  const ledger = buildGroupLedger({
-    expenses: items.map((item) => item.ledgerExpense),
-    payments,
-    names,
-  });
   const resolved =
     rates ??
     new Map<string, GroupCurrencyRate | null>(
@@ -56,12 +52,20 @@ function summarize(
         .filter((item) => item.row.rate && item.row.currency !== sharedCurrency)
         .map((item) => [item.row.currency, { rate: item.row.rate!, toCurrency: sharedCurrency }]),
     );
+  const converted = buildGroupConvertedPlan({
+    expenses: items.map((item) => item.ledgerExpense),
+    payments,
+    names,
+    sharedCurrency,
+    rates: resolved,
+  });
   return summarizeGroupBalances(
-    ledger,
     items.map((item) => item.row),
     viewerId,
     sharedCurrency,
     resolved,
+    converted.ok ? (converted.positions.get(sharedCurrency) ?? new Map()) : null,
+    converted.ok ? null : converted.reason,
   );
 }
 
@@ -155,12 +159,13 @@ describe('summarizeGroupBalances', () => {
     });
     const result = summarize([local, usd], 'me', 'HKD');
 
-    // Me: +100 HKD locally, -5 USD (= -39 HKD) owed to Alex.
-    expect(result.owedToViewer.toFixed(2)).toBe('100.00');
-    expect(result.viewerOwes.toFixed(2)).toBe('39.00');
+    // Me: +100 HKD locally, -5 USD (= -39 HKD) owed to Alex → net +61 HKD.
+    expect(result.owedToViewer.toFixed(2)).toBe('61.00');
+    expect(result.viewerOwes.toFixed(2)).toBe('0.00');
     expect(result.memberNets.get('me')?.toFixed(2)).toBe('61.00');
     expect(result.memberNets.get('a')?.toFixed(2)).toBe('-61.00');
     expect(result.unconvertedCurrencies).toEqual([]);
+    expect(result.unavailableReason).toBeNull();
   });
 
   it('converts into the group shared currency using resolved rates', () => {
@@ -211,6 +216,18 @@ describe('summarizeGroupBalances', () => {
     expect(result.memberNets.has('me')).toBe(false);
     expect(result.viewerOwes.toFixed(2)).toBe('0.00');
     expect(result.unconvertedCurrencies).toEqual(['JPY']);
+    expect(result.unavailableReason).toBe('missing-rates');
+  });
+
+  it('leaves member nets empty when legacy non-shared payments make converted balances unavailable', () => {
+    const result = summarize([dinner], 'me', 'HKD', [
+      { fromUserId: 'a', toUserId: 'me', currency: 'USD', amount: '5' },
+    ]);
+
+    expect(result.memberNets.size).toBe(0);
+    expect(result.owedToViewer.toFixed(2)).toBe('0.00');
+    expect(result.viewerOwes.toFixed(2)).toBe('0.00');
+    expect(result.unavailableReason).toBe('non-shared-payments');
   });
 
   it('rounds converted plan positions with exact cent math', () => {

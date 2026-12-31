@@ -1,7 +1,6 @@
 import { Prisma } from '@/lib/generated/prisma/client';
 
 import { convertCentsToTarget, type GroupCurrencyRate } from './group-currency';
-import type { GroupLedger } from './group-ledger';
 import { toCents } from './settlements';
 
 export type GroupExpenseRow = {
@@ -12,6 +11,8 @@ export type GroupExpenseRow = {
   createdAt: Date;
 };
 
+export type GroupBalancesUnavailableReason = 'missing-rates' | 'non-shared-payments';
+
 export type GroupBalances = {
   total: Prisma.Decimal;
   owedToViewer: Prisma.Decimal;
@@ -19,6 +20,8 @@ export type GroupBalances = {
   memberNets: Map<string, Prisma.Decimal>;
   /** Currencies with no usable rate into the group shared currency. */
   unconvertedCurrencies: string[];
+  /** Why member nets are unavailable; null when derived from the converted plan. */
+  unavailableReason: GroupBalancesUnavailableReason | null;
 };
 
 function convertCentsToShared(
@@ -31,18 +34,20 @@ function convertCentsToShared(
 }
 
 /**
- * Summarises a group ledger for display: total of active group expenses and
- * each member's full position converted to the group shared currency using the
- * resolved rates (positive = is owed by the group, negative = owes the group).
+ * Summarises a group for display: total of active group expenses and each
+ * member's position from the canonical converted plan in the group shared
+ * currency (positive = is owed by the group, negative = owes the group).
+ * When the converted plan is unavailable (`convertedPositions` is null) member
+ * nets stay empty instead of silently reinterpreting legacy ledger positions.
  * Currencies without a usable rate are skipped and reported, never faked 1:1.
  */
 export function summarizeGroupBalances(
-  ledger: GroupLedger,
   expenses: readonly GroupExpenseRow[],
   viewerId: string,
   sharedCurrency: string,
   rates: ReadonlyMap<string, GroupCurrencyRate | null>,
-  convertedPositions?: ReadonlyMap<string, number> | null,
+  convertedPositions: ReadonlyMap<string, number> | null,
+  unavailableReason: GroupBalancesUnavailableReason | null,
 ): GroupBalances {
   const unconverted = new Set<string>();
   let total = new Prisma.Decimal(0);
@@ -74,25 +79,6 @@ export function summarizeGroupBalances(
         else viewerOwes = amount.abs();
       }
     }
-  } else {
-    for (const [currency, positions] of ledger.positions) {
-      const convertedForCurrency = (cents: number) =>
-        convertCentsToShared(cents, currency, sharedCurrency, rates);
-      for (const [userId, cents] of positions) {
-        if (cents === 0) continue;
-        const converted = convertedForCurrency(cents);
-        if (converted === null) {
-          unconverted.add(currency);
-          continue;
-        }
-        const amount = new Prisma.Decimal(converted).div(100);
-        memberNets.set(userId, (memberNets.get(userId) ?? new Prisma.Decimal(0)).add(amount));
-        if (userId === viewerId) {
-          if (cents > 0) owedToViewer = owedToViewer.add(amount);
-          else viewerOwes = viewerOwes.add(amount.abs());
-        }
-      }
-    }
   }
 
   return {
@@ -101,5 +87,6 @@ export function summarizeGroupBalances(
     viewerOwes,
     memberNets,
     unconvertedCurrencies: [...unconverted].sort(),
+    unavailableReason,
   };
 }

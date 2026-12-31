@@ -16,7 +16,14 @@ export function SettleUpCard({ youOwe, unsettledCount }: SettleUpCardProps) {
   // Two overlapping taps would each record a payment: the server serialises
   // them, but the disabled button keeps the common case from firing twice at all.
   const [, action, pending] = useActionState(async () => {
-    await settleAll();
+    const result = await settleAll();
+    if (result.skippedGroupNames.length > 0) {
+      toast({
+        title: `Marked as paid — skipped ${result.skippedGroupNames.join(', ')} because conversion is unavailable`,
+        variant: 'info',
+      });
+      return;
+    }
     toast({ title: 'Marked as paid', variant: 'success' });
   }, undefined);
 

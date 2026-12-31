@@ -408,12 +408,12 @@ describe('getBalances', () => {
           ],
         },
       ],
-      settlements: [{ fromUserId: ME, toUserId: SAM, amount: '5', currency: 'USD' }],
+      settlements: [{ fromUserId: ME, toUserId: SAM, amount: '39', currency: 'HKD' }],
     });
 
     const balances = await getBalances(ME);
 
-    // Me owes 25 USD of the bill, less a 5 USD group payment = 20 USD (156 HKD).
+    // Me owes 25 USD of the bill (195 HKD), less a 39 HKD group payment = 156 HKD.
     expect(balances.youOwe.toFixed(2)).toBe('156.00');
     expect(balances.youAreOwed.toFixed(2)).toBe('0.00');
     expect(balances.unsettledCount).toBe(1);
@@ -515,7 +515,7 @@ describe('getBalances', () => {
     const balances = await getBalances(ME);
 
     expect(balances.youOwe.toFixed(2)).toBe('0.00');
-    expect(balances.unsettledCount).toBe(1);
+    expect(balances.unsettledCount).toBe(0);
     expect(balances.unconvertedCurrencies).toEqual(['EUR']);
   });
 
@@ -584,6 +584,60 @@ describe('getBalances', () => {
     expect(balances.youOwe.toFixed(2)).toBe('0.00');
     expect(balances.unsettledCount).toBe(1);
     expect(balances.unconvertedCurrencies).toEqual(['USD']);
+  });
+
+  it('skips groups whose converted plan is unavailable instead of counting native fallback debt', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'USD',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'EUR',
+          splits: [
+            { userId: ME, amount: '50' },
+            { userId: ALEX, amount: '50' },
+          ],
+        },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+
+    const balances = await getBalances(ME);
+
+    expect(balances.youOwe.toFixed(2)).toBe('0.00');
+    expect(balances.unsettledCount).toBe(0);
+    expect(balances.unconvertedCurrencies).toEqual(['EUR']);
+  });
+
+  it('skips groups with legacy non-shared payments instead of counting fallback debt', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'USD',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'USD',
+          splits: [
+            { userId: ME, amount: '50' },
+            { userId: ALEX, amount: '50' },
+          ],
+        },
+      ],
+      settlements: [{ fromUserId: ME, toUserId: ALEX, amount: '10.00', currency: 'HKD' }],
+    });
+
+    const balances = await getBalances(ME);
+
+    expect(balances.youOwe.toFixed(2)).toBe('0.00');
+    expect(balances.unsettledCount).toBe(0);
+    expect(balances.unconvertedCurrencies).toEqual([]);
   });
 
   it('counts group creditor plan rows as owed to the viewer across distinct debtors', async () => {
@@ -830,6 +884,8 @@ describe('getGroup', () => {
     expect(group!.convertedPlanMissingCurrencies).toEqual([]);
     expect(group!.convertedPlanNonSharedPaymentCurrencies).toEqual([]);
     expect(group!.convertedPlanUnavailableReason).toBeNull();
+    expect(group!.balancesUnavailableReason).toBeNull();
+    expect(group!.balances.unavailableReason).toBeNull();
     expect(group!.canonicalPlanIsIdentity).toBe(true);
     expect(group!.hasViewToggle).toBe(false);
   });
@@ -987,6 +1043,11 @@ describe('getGroup', () => {
     ]);
     expect(group!.convertedPlanMissingCurrencies).toEqual(['HKD']);
     expect(group!.convertedPlanUnavailableReason).toBe('missing-rates');
+    expect(group!.balancesUnavailableReason).toBe('missing-rates');
+    expect(group!.balances.unavailableReason).toBe('missing-rates');
+    expect(group!.balances.memberNets.size).toBe(0);
+    expect(group!.balances.owedToViewer.toFixed(2)).toBe('0.00');
+    expect(group!.balances.viewerOwes.toFixed(2)).toBe('0.00');
     expect(group!.openTransferCount).toBe(1);
     expect(group!.hasViewToggle).toBe(true);
   });
@@ -1017,7 +1078,12 @@ describe('getGroup', () => {
     expect(group!.convertedPlan).toBeNull();
     expect(group!.convertedPlanUnavailableReason).toBe('non-shared-payments');
     expect(group!.convertedPlanNonSharedPaymentCurrencies).toEqual(['HKD']);
-    expect(group!.nativePlan).toHaveLength(1);
+    expect(group!.balancesUnavailableReason).toBe('non-shared-payments');
+    expect(group!.balances.unavailableReason).toBe('non-shared-payments');
+    expect(group!.balances.memberNets.size).toBe(0);
+    expect(group!.balances.viewerOwes.toFixed(2)).toBe('0.00');
+    // Native plan includes the legacy HKD payment as well as the USD expense row.
+    expect(group!.nativePlan).toHaveLength(2);
   });
 });
 

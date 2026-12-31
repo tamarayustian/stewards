@@ -453,8 +453,10 @@ describe('group simplified pair balances', () => {
         direction: 'iOweThem',
         amount: 100,
         convertedAmount: 100,
+        settleable: true,
       },
     ]);
+    expect(detail!.items.find((item) => item.groupId === 'group-1')?.settleable).toBe(true);
     // The direct ledger stays direct-only; the group row lives beside it.
     expect(detail!.ledger.openRows).toEqual([]);
     expect(detail!.items.some((item) => item.groupId === 'group-1')).toBe(true);
@@ -589,6 +591,8 @@ describe('group simplified pair balances', () => {
     const detail = await getPairDetail(VIEWER, ALEX);
     expect(detail?.items[0]?.myShare).toBe(50);
     expect(detail?.items[0]?.convertedAmount).toBeNull();
+    expect(detail?.items[0]?.settleable).toBe(false);
+    expect(detail?.groupBalances[0]?.settleable).toBe(false);
     expect(detail?.conversionUnavailable).toBe(true);
   });
 });

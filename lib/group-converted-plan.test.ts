@@ -211,7 +211,7 @@ describe('buildGroupConvertedPlan', () => {
     const result = buildGroupConvertedPlan(
       input({
         expenses: [
-          expense('alex', 'HKD', [
+          expense('alex', 'USD', [
             ['alex', '0'],
             ['bea', '100'],
           ]),
@@ -230,7 +230,56 @@ describe('buildGroupConvertedPlan', () => {
       positions: null,
       isIdentity: false,
     });
-    expect(result.nativePlan).toHaveLength(1);
+    // The legacy native-currency payment still reduces the native reference plan.
+    expect(result.nativePlan).toEqual([
+      {
+        debtorId: 'bea',
+        debtorName: 'Bea',
+        creditorId: 'alex',
+        creditorName: 'Alex',
+        currency: 'USD',
+        amountCents: 90_00,
+      },
+    ]);
+  });
+
+  it('keeps shared-currency payments out of the native plan', () => {
+    const result = buildGroupConvertedPlan(
+      input({
+        expenses: [
+          expense('alex', 'USD', [
+            ['alex', '0'],
+            ['bea', '100'],
+          ]),
+        ],
+        payments: [payment('bea', 'alex', 'HKD', '300')],
+        sharedCurrency: 'HKD',
+        rates: new Map([['USD', { rate: '7.8', toCurrency: 'HKD' }]]),
+      }),
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.nativePlan).toEqual([
+      {
+        debtorId: 'bea',
+        debtorName: 'Bea',
+        creditorId: 'alex',
+        creditorName: 'Alex',
+        currency: 'USD',
+        amountCents: 100_00,
+      },
+    ]);
+    expect(result.plan).toEqual([
+      {
+        debtorId: 'bea',
+        debtorName: 'Bea',
+        creditorId: 'alex',
+        creditorName: 'Alex',
+        currency: 'HKD',
+        amountCents: 480_00,
+      },
+    ]);
   });
 
   it('rounds converted rows half-up to cents without residual drift and deterministically', () => {

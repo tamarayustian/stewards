@@ -165,7 +165,10 @@ interface PairRows {
 
 type GroupPairRows = { owedToMeRows: ShareRow[]; iOweRows: ShareRow[] };
 
-type GroupPlanEntry = { group: GroupLedgerData; rows: GroupSettlementPlanRow[] };
+type GroupPlanEntry = {
+  group: GroupLedgerData;
+  rows: (GroupSettlementPlanRow & { settleable: boolean })[];
+};
 
 async function loadCanonicalGroupPlans(
   ledgers: readonly GroupLedgerData[],
@@ -174,7 +177,12 @@ async function loadCanonicalGroupPlans(
   return Promise.all(
     ledgers.map(async (group) => {
       const { converted } = await resolveGroupConvertedPlan(group, fetchRate);
-      return { group, rows: converted.ok ? converted.plan : group.ledger.plan };
+      return {
+        group,
+        rows: converted.ok
+          ? converted.plan.map((row) => ({ ...row, settleable: true }))
+          : converted.nativePlan.map((row) => ({ ...row, settleable: false })),
+      };
     }),
   );
 }
@@ -246,6 +254,7 @@ async function groupPlanShareRows(
         party,
         groupId: group.id,
         groupName: group.name,
+        settleable: row.settleable && row.currency === group.sharedCurrency,
       };
       if (row.creditorId === viewerId) owedToMeRows.push(shareRow);
       else iOweRows.push(shareRow);

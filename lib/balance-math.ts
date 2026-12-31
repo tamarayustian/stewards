@@ -35,6 +35,8 @@ export interface ShareRow {
   /** Set for a simplified group transfer; direct expense rows leave it unset. */
   groupId?: string | null;
   groupName?: string | null;
+  /** True only for canonical converted group rows that can be marked paid. */
+  settleable?: boolean;
 }
 
 export interface PairSummary {
@@ -66,6 +68,8 @@ export interface PairItem {
   /** Set on simplified group transfer rows (not per-expense pair debt). */
   groupId?: string | null;
   groupName?: string | null;
+  /** True only for canonical converted group rows that can be marked paid. */
+  settleable?: boolean;
 }
 
 export type PairGroupBalance = {
@@ -77,6 +81,8 @@ export type PairGroupBalance = {
   amount: number;
   /** `amount` in the viewer's home currency, or null when no rate resolves. */
   convertedAmount: number | null;
+  /** False for native fallback rows when the converted plan is unavailable. */
+  settleable: boolean;
 };
 
 export interface PairDetail {
@@ -148,7 +154,13 @@ export function buildPairDetail(
       theirShare: Number(row.splitAmount),
       convertedAmount: row.convertedAmount === null ? null : Number(row.convertedAmount),
       direction: 'theyOweMe' as const,
-      ...(row.groupId ? { groupId: row.groupId, groupName: row.groupName ?? null } : {}),
+      ...(row.groupId
+        ? {
+            groupId: row.groupId,
+            groupName: row.groupName ?? null,
+            settleable: row.settleable ?? false,
+          }
+        : {}),
     })),
     ...iOwe.map((row) => ({
       id: row.splitId,
@@ -161,7 +173,13 @@ export function buildPairDetail(
       theirShare: 0,
       convertedAmount: row.convertedAmount === null ? null : Number(row.convertedAmount),
       direction: 'iOweThem' as const,
-      ...(row.groupId ? { groupId: row.groupId, groupName: row.groupName ?? null } : {}),
+      ...(row.groupId
+        ? {
+            groupId: row.groupId,
+            groupName: row.groupName ?? null,
+            settleable: row.settleable ?? false,
+          }
+        : {}),
     })),
   ].sort((a, b) => a.date.getTime() - b.date.getTime());
 
@@ -176,6 +194,7 @@ export function buildPairDetail(
               direction: 'theyOweMe' as const,
               amount: Number(row.splitAmount),
               convertedAmount: row.convertedAmount === null ? null : Number(row.convertedAmount),
+              settleable: row.settleable ?? false,
             },
           ]
         : [],
@@ -190,6 +209,7 @@ export function buildPairDetail(
               direction: 'iOweThem' as const,
               amount: Number(row.splitAmount),
               convertedAmount: row.convertedAmount === null ? null : Number(row.convertedAmount),
+              settleable: row.settleable ?? false,
             },
           ]
         : [],

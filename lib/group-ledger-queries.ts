@@ -173,14 +173,20 @@ export async function loadGroupLedgersForUser(userId: string): Promise<GroupLedg
 
 /**
  * Loads one active group's ledger on the caller's Prisma client or transaction.
- * Access/locking is the caller's responsibility; `null` means missing/deleted.
+ * Pass `memberId` for unlocked prefetches so non-members cannot trigger work for
+ * a group they cannot see. Locking/authorization remains the caller's job.
  */
 export async function loadGroupLedgerData(
   client: GroupLedgerClient,
   groupId: string,
+  options: { memberId?: string } = {},
 ): Promise<GroupLedgerData | null> {
   const group = await client.group.findFirst({
-    where: { id: groupId, deletedAt: null },
+    where: {
+      id: groupId,
+      deletedAt: null,
+      ...(options.memberId ? { members: { some: { userId: options.memberId } } } : {}),
+    },
     select: groupLedgerSelect,
   });
   if (!group) return null;

@@ -207,7 +207,17 @@ export default async function PersonDetailPage({
           ]}
         />
 
-        {balances.unconvertedCurrencies.length > 0 ? (
+        {balances.unavailableReason ? (
+          <p className="mt-2 text-[10.5px] leading-relaxed text-ink-muted">
+            {balances.unavailableReason === 'non-shared-payments'
+              ? 'Group member balances are unavailable — recorded group payments are in another currency. Switch to the Native view for per-currency amounts.'
+              : `Group member balances are unavailable — no conversion rate into ${group.sharedCurrency}${
+                  balances.unconvertedCurrencies.length > 0
+                    ? ` for ${balances.unconvertedCurrencies.join(', ')}`
+                    : ''
+                }. Group totals omit unconverted currencies. Switch to the Native view for per-currency amounts.`}
+          </p>
+        ) : balances.unconvertedCurrencies.length > 0 ? (
           <p className="mt-2 text-[10.5px] leading-relaxed text-ink-muted">
             Group totals and member nets omit {balances.unconvertedCurrencies.join(', ')} — no
             conversion rate into {group.sharedCurrency} was saved. Switch to the Native view for
@@ -597,18 +607,20 @@ export default async function PersonDetailPage({
                         >
                           Open group →
                         </Link>
-                        <MarkGroupTransferButton
-                          groupId={row.groupId}
-                          debtorId={debtorId}
-                          creditorId={creditorId}
-                          currency={row.currency}
-                          label={theyOweMe ? 'Mark received' : 'Mark paid'}
-                          title={
-                            theyOweMe
-                              ? 'Mark this group transfer as received'
-                              : 'Mark this group transfer as paid'
-                          }
-                        />
+                        {row.settleable && (
+                          <MarkGroupTransferButton
+                            groupId={row.groupId}
+                            debtorId={debtorId}
+                            creditorId={creditorId}
+                            currency={row.currency}
+                            label={theyOweMe ? 'Mark received' : 'Mark paid'}
+                            title={
+                              theyOweMe
+                                ? 'Mark this group transfer as received'
+                                : 'Mark this group transfer as paid'
+                            }
+                          />
+                        )}
                       </div>
                     </div>
                   </div>

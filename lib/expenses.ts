@@ -141,18 +141,28 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
     Promise.all(
       groupLedgers.map(async (group) => {
         const { converted } = await resolveGroupConvertedPlan(group, fetchRate);
-        return { group, rows: converted.ok ? converted.plan : group.ledger.plan };
+        if (!converted.ok) {
+          // Skip the group entirely: native fallback rows are not converted
+          // viewer-currency debt. Keep missing-rate currencies visible.
+          if (converted.reason === 'missing-rates') {
+            for (const currency of converted.missingCurrencies) unconverted.add(currency);
+          }
+          return { group, rows: null };
+        }
+        return { group, rows: converted.plan };
       }),
     ),
   ]);
   const groupRates = await Promise.all(
     groupPlans.map(({ group, rows }) =>
-      resolveGroupCurrencyRates(
-        group.expenses,
-        viewerCurrency,
-        fetchRate,
-        rows.map((row) => row.currency),
-      ),
+      rows === null
+        ? Promise.resolve(new Map<string, GroupCurrencyRate | null>())
+        : resolveGroupCurrencyRates(
+            group.expenses,
+            viewerCurrency,
+            fetchRate,
+            rows.map((row) => row.currency),
+          ),
     ),
   );
 
@@ -171,6 +181,7 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
   let groupDebtRows = 0;
 
   for (const [index, { rows }] of groupPlans.entries()) {
+    if (rows === null) continue;
     const rates = groupRates[index];
     for (const row of rows) {
       if (row.debtorId === userId) groupDebtRows += 1;
@@ -521,6 +532,8 @@ export type GroupDetail = {
   convertedPlanMissingCurrencies: string[];
   convertedPlanNonSharedPaymentCurrencies: string[];
   convertedPlanUnavailableReason: 'missing-rates' | 'non-shared-payments' | null;
+  /** Why converted member balances are unavailable, or null when available. */
+  balancesUnavailableReason: 'missing-rates' | 'non-shared-payments' | null;
   canonicalPlanIsIdentity: boolean;
   hasViewToggle: boolean;
   /** Canonical plan alias for existing callers. */
@@ -576,6 +589,7 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
   const convertedPositions = converted.ok
     ? (converted.positions.get(sharedCurrency) ?? new Map<string, number>())
     : null;
+  const balancesUnavailableReason = converted.ok ? null : converted.reason;
 
   return {
     id: group.id,
@@ -600,12 +614,12 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     sharedCurrencyRates: rates,
     viewerCurrency: sharedCurrency,
     balances: summarizeGroupBalances(
-      ledgerData.ledger,
       ledgerData.expenses,
       userId,
       sharedCurrency,
       ratesMap,
       convertedPositions,
+      balancesUnavailableReason,
     ),
     convertedPlan,
     nativePlan,
@@ -614,6 +628,7 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
       ? []
       : converted.nonSharedPaymentCurrencies,
     convertedPlanUnavailableReason: converted.ok ? null : converted.reason,
+    balancesUnavailableReason,
     canonicalPlanIsIdentity: converted.isIdentity,
     hasViewToggle: !converted.isIdentity,
     plan,
