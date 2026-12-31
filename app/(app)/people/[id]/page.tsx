@@ -29,9 +29,16 @@ import db from '@/lib/db';
 import { formatExpenseDate } from '@/lib/expense-date';
 import { getActivity, getGroup, listContacts } from '@/lib/expenses';
 import { GroupContactPicker } from '@/components/group-contact-picker';
+import type { GroupPlanView } from '@/lib/group-plan-share';
 
-export default async function PersonDetailPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export default async function PersonDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ plan?: string }>;
+}) {
+  const [{ id }, query] = await Promise.all([params, searchParams]);
 
   const user = await getCurrentUser();
 
@@ -47,6 +54,21 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
     const activity = await getActivity(user.id, 'all', 50, id);
     const balances = group.balances;
     const isArchived = group.archivedAt !== null;
+    const planView: GroupPlanView =
+      group.hasViewToggle && query.plan === 'native' ? 'native' : 'converted';
+    const planRows = planView === 'converted' ? (group.convertedPlan ?? []) : group.nativePlan;
+    const convertedUnavailable =
+      planView === 'converted' && group.convertedPlan === null
+        ? {
+            reason: group.convertedPlanUnavailableReason ?? 'missing-rates',
+            missingCurrencies: group.convertedPlanMissingCurrencies,
+            nonSharedPaymentCurrencies: group.convertedPlanNonSharedPaymentCurrencies,
+          }
+        : null;
+    const shareAction =
+      group.expenseCount > 0 && (planView === 'native' || group.convertedPlan !== null) ? (
+        <GroupSharePlan groupId={group.id} planView={planView} />
+      ) : undefined;
     const memberIds = new Set(group.members.map((member) => member.id));
     const memberNames = new Map(group.members.map((member) => [member.id, member.name]));
     const invitedEmails = new Set(group.invites.map((invite) => invite.email.toLowerCase()));
@@ -97,6 +119,7 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
                       name={group.name}
                       archived={isArchived}
                       sharedCurrency={group.sharedCurrency}
+                      hasActiveGroupPayments={group.payments.length > 0}
                       transferTargets={group.transferTargets}
                     />
                   )}
@@ -187,8 +210,8 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
         {balances.unconvertedCurrencies.length > 0 ? (
           <p className="mt-2 text-[10.5px] leading-relaxed text-ink-muted">
             Group totals and member nets omit {balances.unconvertedCurrencies.join(', ')} — no
-            conversion rate into {group.sharedCurrency} was saved. Native settlement plan rows still
-            show every currency.
+            conversion rate into {group.sharedCurrency} was saved. Switch to the Native view for
+            per-currency amounts.
           </p>
         ) : null}
 
@@ -296,14 +319,14 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
 
           <aside className="flex flex-col gap-8">
             <GroupSettlementPlan
-              rows={group.plan}
+              rows={planRows}
+              view={planView}
+              hasViewToggle={group.hasViewToggle}
+              convertedUnavailable={convertedUnavailable}
               groupId={group.id}
               viewerId={user.id}
               sharedCurrency={group.sharedCurrency}
-              rates={group.rates}
-              shareAction={
-                group.expenseCount > 0 ? <GroupSharePlan groupId={group.id} /> : undefined
-              }
+              shareAction={shareAction}
             />
 
             {group.sharedPlanLinks.length > 0 ? (

@@ -106,7 +106,8 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
     }),
   );
 
-  const [owingConverted, owedConverted, groupRates] = await Promise.all([
+  const fetchRate = createCachedRateFetch();
+  const [owingConverted, owedConverted, groupPlans] = await Promise.all([
     Promise.all(
       owingRows.map((split) =>
         resolveConverted(
@@ -138,16 +139,22 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
       ),
     ),
     Promise.all(
-      groupLedgers.map((group) =>
-        resolveGroupCurrencyRates(
-          group.expenses,
-          viewerCurrency,
-          undefined,
-          group.ledger.plan.map((row) => row.currency),
-        ),
-      ),
+      groupLedgers.map(async (group) => {
+        const { converted } = await resolveGroupConvertedPlan(group, fetchRate);
+        return { group, rows: converted.ok ? converted.plan : group.ledger.plan };
+      }),
     ),
   ]);
+  const groupRates = await Promise.all(
+    groupPlans.map(({ group, rows }) =>
+      resolveGroupCurrencyRates(
+        group.expenses,
+        viewerCurrency,
+        fetchRate,
+        rows.map((row) => row.currency),
+      ),
+    ),
+  );
 
   let youOwe = new Prisma.Decimal(0);
   for (const converted of owingConverted) {
@@ -163,9 +170,9 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
   let groupOwed = new Prisma.Decimal(0);
   let groupDebtRows = 0;
 
-  for (const [index, group] of groupLedgers.entries()) {
+  for (const [index, { rows }] of groupPlans.entries()) {
     const rates = groupRates[index];
-    for (const row of group.ledger.plan) {
+    for (const row of rows) {
       if (row.debtorId === userId) groupDebtRows += 1;
       if (row.creditorId === userId) owedBorrowers.add(row.debtorId);
 
@@ -306,9 +313,16 @@ async function mapActivityItems(expenses: ActivityRow[], userId: string): Promis
   const openGroupIds = new Set<string>();
   if (groupIds.size > 0) {
     const ledgers = await loadGroupLedgersForUser(userId);
-    for (const ledger of ledgers) {
-      if (ledger.ledger.plan.length > 0) openGroupIds.add(ledger.id);
-    }
+    const fetchRate = createCachedRateFetch();
+    await Promise.all(
+      ledgers
+        .filter((ledger) => groupIds.has(ledger.id))
+        .map(async (ledger) => {
+          const { converted } = await resolveGroupConvertedPlan(ledger, fetchRate);
+          const isOpen = converted.ok ? converted.plan.length > 0 : converted.nativePlan.length > 0;
+          if (isOpen) openGroupIds.add(ledger.id);
+        }),
+    );
   }
 
   return expenses.map((expense) => mapActivityItem(expense, userId, openGroupIds));

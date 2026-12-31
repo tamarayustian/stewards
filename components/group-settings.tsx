@@ -109,12 +109,13 @@ function RenameForm({
 function SharedCurrencyForm({
   groupId,
   currency,
-  disabled,
+  disabledReason,
 }: {
   groupId: string;
   currency: string;
-  disabled: boolean;
+  disabledReason: string | null;
 }) {
+  const disabled = disabledReason !== null;
   const { toast } = useToast();
   const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
     const result = await updateGroupSharedCurrency(prev, formData);
@@ -144,11 +145,7 @@ function SharedCurrencyForm({
         </Button>
         {saved ? <span className="text-[11px] text-sage">Currency saved.</span> : null}
       </div>
-      {disabled ? (
-        <p className="text-[11px] text-ink-muted">
-          Unarchive this group to change its shared currency.
-        </p>
-      ) : null}
+      {disabledReason ? <p className="text-[11px] text-ink-muted">{disabledReason}</p> : null}
       <FormError message={state?.error} />
     </form>
   );
@@ -207,14 +204,21 @@ export function GroupSettings({
   name,
   archived,
   sharedCurrency,
+  hasActiveGroupPayments,
   transferTargets,
 }: {
   groupId: string;
   name: string;
   archived: boolean;
   sharedCurrency: string;
+  hasActiveGroupPayments: boolean;
   transferTargets: { id: string; name: string }[];
 }) {
+  const sharedCurrencyDisabledReason = archived
+    ? 'Unarchive this group to change its shared currency.'
+    : hasActiveGroupPayments
+      ? 'Settle up before changing the shared currency.'
+      : null;
   return (
     <Dialog>
       <DialogTrigger
@@ -240,7 +244,11 @@ export function GroupSettings({
               Used for group totals, settlement plan and shared snapshots. Native expense amounts
               stay as recorded.
             </p>
-            <SharedCurrencyForm groupId={groupId} currency={sharedCurrency} disabled={archived} />
+            <SharedCurrencyForm
+              groupId={groupId}
+              currency={sharedCurrency}
+              disabledReason={sharedCurrencyDisabledReason}
+            />
           </div>
           <div className="border-t border-line pt-5">
             <h3 className="eyebrow text-cobalt">Ownership</h3>

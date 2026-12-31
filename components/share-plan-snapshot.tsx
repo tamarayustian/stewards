@@ -3,7 +3,17 @@ import { SectionLine } from '@/components/section-line';
 import { formatExpenseDate } from '@/lib/expense-date';
 import { formatShareDateTime, type GroupPlanShareSnapshot } from '@/lib/group-plan-share';
 
+function isNativeSnapshot(snapshot: GroupPlanShareSnapshot): boolean {
+  return snapshot.version === 2 && snapshot.planView === 'native';
+}
+
+function snapshotViewLabel(snapshot: GroupPlanShareSnapshot): string {
+  if (snapshot.version !== 2) return 'Shared plan';
+  return snapshot.planView === 'native' ? 'Native view' : 'Converted view';
+}
+
 function missingConversionCurrencies(snapshot: GroupPlanShareSnapshot): string[] {
+  if (isNativeSnapshot(snapshot)) return [];
   const missing = new Set<string>();
   for (const row of snapshot.plan) {
     if (row.currency !== snapshot.sharedCurrency && row.convertedCents === null) {
@@ -14,7 +24,10 @@ function missingConversionCurrencies(snapshot: GroupPlanShareSnapshot): string[]
 }
 
 export function SharePlanSnapshot({ snapshot }: { snapshot: GroupPlanShareSnapshot }) {
+  const isNativeView = isNativeSnapshot(snapshot);
+  const viewLabel = snapshotViewLabel(snapshot);
   const missing = missingConversionCurrencies(snapshot);
+  const receiverNames = [...new Set(snapshot.receiverTotals.map((total) => total.name))];
 
   return (
     <article className="space-y-10 text-ink">
@@ -35,11 +48,11 @@ export function SharePlanSnapshot({ snapshot }: { snapshot: GroupPlanShareSnapsh
 
       <SectionLine
         title="Settlement plan"
-        meta={
+        meta={`${viewLabel} · ${
           snapshot.plan.length > 0
             ? `${snapshot.plan.length} transfer${snapshot.plan.length === 1 ? '' : 's'}`
             : 'Square'
-        }
+        }`}
       >
         {snapshot.plan.length > 0 ? (
           <ul className="border-t border-line">
@@ -77,7 +90,33 @@ export function SharePlanSnapshot({ snapshot }: { snapshot: GroupPlanShareSnapsh
         )}
       </SectionLine>
 
-      {snapshot.receiverConvertedTotals.length > 0 ? (
+      {isNativeView ? (
+        snapshot.receiverTotals.length > 0 ? (
+          <SectionLine title="Totals to receive" meta="Native currencies">
+            <ul className="border-t border-line">
+              {receiverNames.map((name) => {
+                const totals = snapshot.receiverTotals.filter((total) => total.name === name);
+                return (
+                  <li
+                    key={name}
+                    className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-line py-2.5 text-[12.5px]"
+                  >
+                    <span className="font-medium">{name}</span>
+                    <span className="text-right">
+                      {totals.map((total, index) => (
+                        <span key={`${total.currency}-${index}`}>
+                          {index > 0 ? ' + ' : null}
+                          <Money amount={total.amountCents / 100} currency={total.currency} />
+                        </span>
+                      ))}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </SectionLine>
+        ) : null
+      ) : snapshot.receiverConvertedTotals.length > 0 ? (
         <SectionLine title="Totals to receive" meta={`Shared currency: ${snapshot.sharedCurrency}`}>
           <ul className="border-t border-line">
             {snapshot.receiverConvertedTotals.map((converted) => {
@@ -172,10 +211,18 @@ export function SharePlanSnapshot({ snapshot }: { snapshot: GroupPlanShareSnapsh
       </SectionLine>
 
       <footer className="border-t border-line pt-4 text-[10.5px] leading-relaxed text-ink-muted">
-        <p>
-          Converted amounts are approximate, based on rates saved for this group when the snapshot
-          was shared.
-        </p>
+        {isNativeView ? (
+          <p>Native view — original per-currency amounts, without conversion.</p>
+        ) : snapshot.version === 2 ? (
+          <p>
+            Converted view — amounts use rates saved for this group when the snapshot was shared.
+          </p>
+        ) : (
+          <p>
+            Converted amounts are approximate, based on rates saved for this group when the snapshot
+            was shared.
+          </p>
+        )}
         {missing.length > 0 ? (
           <p className="mt-1">
             No conversion rate into {snapshot.sharedCurrency} was saved for {missing.join(', ')};

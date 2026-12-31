@@ -19,13 +19,20 @@ import {
   buildGroupPlanShareMessage,
   formatShareDateTime,
   type GroupPlanShareSnapshot,
+  type GroupPlanView,
 } from '@/lib/group-plan-share';
 
 type ShareGroupPlanResult =
   | { ok: true; token: string; snapshot: GroupPlanShareSnapshot }
   | { error: string };
 
-export function GroupSharePlan({ groupId }: { groupId: string }) {
+export function GroupSharePlan({
+  groupId,
+  planView,
+}: {
+  groupId: string;
+  planView: GroupPlanView;
+}) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [share, setShare] = useState<{ token: string; snapshot: GroupPlanShareSnapshot } | null>(
@@ -63,6 +70,7 @@ export function GroupSharePlan({ groupId }: { groupId: string }) {
     <>
       <form action={action} className="flex flex-col items-end gap-1">
         <input type="hidden" name="groupId" value={groupId} />
+        <input type="hidden" name="planView" value={planView} />
         <Button type="submit" size="sm" variant="outline" disabled={pending}>
           {pending ? 'Sharing…' : 'Share plan'}
         </Button>
@@ -79,7 +87,8 @@ export function GroupSharePlan({ groupId }: { groupId: string }) {
           <DialogHeader>
             <DialogTitle>Share plan</DialogTitle>
             <DialogDescription>
-              Anyone with this link can view a read-only snapshot. No account needed.
+              Anyone with this link can view a read-only snapshot of the{' '}
+              {planView === 'native' ? 'native' : 'converted'} view. No account needed.
             </DialogDescription>
           </DialogHeader>
           {share ? (
@@ -88,7 +97,8 @@ export function GroupSharePlan({ groupId }: { groupId: string }) {
                 {message}
               </pre>
               <p className="mt-2 text-[11px] text-ink-muted">
-                Link expires in 3 days — {formatShareDateTime(share.snapshot.expiresAt)}
+                {planView === 'native' ? 'Native view' : 'Converted view'} · Link expires in 3 days
+                — {formatShareDateTime(share.snapshot.expiresAt)}
               </p>
               <DialogFooter>
                 <Button

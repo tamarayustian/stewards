@@ -519,6 +519,73 @@ describe('getBalances', () => {
     expect(balances.unconvertedCurrencies).toEqual(['EUR']);
   });
 
+  it('uses the canonical converted plan for group balances', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      members: [{ userId: ME }, { userId: ALEX }, { userId: SAM }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'USD',
+          rate: '7.8',
+          rateToCurrency: 'HKD',
+          splits: [
+            { userId: ME, amount: '50' },
+            { userId: ALEX, amount: '50' },
+          ],
+        },
+        {
+          payerId: ME,
+          amount: '390.00',
+          currency: 'HKD',
+          splits: [
+            { userId: ALEX, amount: '195' },
+            { userId: ME, amount: '195' },
+          ],
+        },
+      ],
+    });
+
+    const balances = await getBalances(ME);
+
+    // Native rows cancel across currencies: ME owes ALEX 195 HKD net, not 390/195 both ways.
+    expect(balances.youOwe.toFixed(2)).toBe('195.00');
+    expect(balances.youAreOwed.toFixed(2)).toBe('0.00');
+    expect(balances.unsettledCount).toBe(1);
+    expect(balances.owedCount).toBe(0);
+    expect(balances.unconvertedCurrencies).toEqual([]);
+  });
+
+  it('omits a converted group plan row when its shared-currency conversion is unavailable', async () => {
+    seedUser(ME, 'HKD');
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'USD',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'USD',
+          splits: [
+            { userId: ME, amount: '50' },
+            { userId: ALEX, amount: '50' },
+          ],
+        },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+
+    const balances = await getBalances(ME);
+
+    expect(balances.youOwe.toFixed(2)).toBe('0.00');
+    expect(balances.unsettledCount).toBe(1);
+    expect(balances.unconvertedCurrencies).toEqual(['USD']);
+  });
+
   it('counts group creditor plan rows as owed to the viewer across distinct debtors', async () => {
     seedGroup({
       id: 'dinner',
@@ -651,6 +718,34 @@ describe('getActivity', () => {
       remind: false,
       manage: true,
     });
+  });
+
+  it('uses the canonical converted plan to decide groupOpen', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          id: 'group-expense',
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'USD',
+          rate: '7.8',
+          rateToCurrency: 'HKD',
+          splits: [
+            { userId: ME, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+      settlements: [{ fromUserId: ME, toUserId: ALEX, amount: '390.00', currency: 'HKD' }],
+    });
+
+    const [item] = await getActivity(ME, 'all');
+
+    expect(item.groupOpen).toBe(false);
+    expect(item.unsettled).toBe(false);
   });
 
   it('closes a group row once the group plan is square', async () => {

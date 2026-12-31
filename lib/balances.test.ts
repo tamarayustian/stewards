@@ -524,6 +524,43 @@ describe('group simplified pair balances', () => {
     expect(detail?.groupBalances[0]?.convertedAmount).toBe(385);
   });
 
+  it('uses the canonical converted plan when building group pair rows', async () => {
+    seedGroup({
+      id: 'group-1',
+      name: 'trip',
+      sharedCurrency: 'HKD',
+      memberIds: [VIEWER, ALEX, SAM],
+      expenses: [
+        {
+          amount: '100.00',
+          paidById: ALEX,
+          currency: 'USD',
+          rate: '7.8',
+          rateToCurrency: 'HKD',
+          splits: [
+            { userId: VIEWER, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+        {
+          amount: '390.00',
+          paidById: SAM,
+          currency: 'HKD',
+          splits: [{ userId: ALEX, amount: '390.00' }],
+        },
+      ],
+    });
+
+    const pairs = await getPairBalances(VIEWER);
+    expect(pairs.map((pair) => [pair.counterparty.id, pair.amountIOwe.toFixed(2)])).toEqual([
+      [SAM, '390.00'],
+    ]);
+
+    const detail = await getPairDetail(VIEWER, SAM);
+    expect(detail?.net.toFixed(2)).toBe('-390.00');
+    expect(await getPairDetail(VIEWER, ALEX)).toBeNull();
+  });
+
   it('marks a group row unconverted when no rate resolves instead of faking 1:1', async () => {
     seedGroup({
       id: 'group-1',

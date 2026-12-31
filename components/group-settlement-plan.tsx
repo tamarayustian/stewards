@@ -2,66 +2,96 @@ import type { ReactNode } from 'react';
 
 import { MarkGroupTransferButton } from '@/components/group-transfer-button';
 import { Money } from '@/components/money';
+import { PillTabs } from '@/components/pill-tabs';
 import { SectionLine } from '@/components/section-line';
-import { convertCents, type GroupCurrencyRate } from '@/lib/group-currency';
-import type { GroupSettlementPlanRow } from '@/lib/group-settlement-plan';
+import type { GroupPlanView } from '@/lib/group-plan-share';
+import type { GroupSettlementPlanRow } from '@/lib/group-ledger';
 
-function convertedCents(
-  amountCents: number,
-  currency: string,
+function unavailableNote(
   sharedCurrency: string,
-  rates: Record<string, GroupCurrencyRate | null>,
-): number | null {
-  if (currency === sharedCurrency) return null;
-  const entry = rates[currency];
-  if (!entry || entry.toCurrency !== sharedCurrency) return null;
-  try {
-    return convertCents(amountCents, entry.rate);
-  } catch {
-    return null;
+  reason: 'missing-rates' | 'non-shared-payments',
+  missingCurrencies: string[],
+  nonSharedPaymentCurrencies: string[],
+): string {
+  if (reason === 'non-shared-payments') {
+    return `Converted plan unavailable — recorded group payments are in ${nonSharedPaymentCurrencies.join(', ')} instead of ${sharedCurrency}.`;
   }
+  return `Converted plan unavailable — no conversion rate into ${sharedCurrency} for ${missingCurrencies.join(', ')}.`;
 }
 
 /**
- * Simplified group plan: fewer transfers, same total balances. Only the viewer's
- * own rows are actionable; other members' rows stay read-only here.
+ * Simplified group plan. The converted view is canonical and actionable in the
+ * shared currency; the native view is a read-only per-currency reference.
  */
 export function GroupSettlementPlan({
   rows,
+  view,
+  hasViewToggle,
+  convertedUnavailable,
   groupId,
   viewerId,
   sharedCurrency,
-  rates,
   shareAction,
 }: {
   rows: GroupSettlementPlanRow[];
+  view: GroupPlanView;
+  hasViewToggle: boolean;
+  convertedUnavailable?: {
+    reason: 'missing-rates' | 'non-shared-payments';
+    missingCurrencies: string[];
+    nonSharedPaymentCurrencies: string[];
+  } | null;
   groupId: string;
   viewerId: string;
   sharedCurrency: string;
-  rates: Record<string, GroupCurrencyRate | null>;
   shareAction?: ReactNode;
 }) {
-  const hasMissingConversion = rows.some(
-    (row) =>
-      row.currency !== sharedCurrency &&
-      convertedCents(row.amountCents, row.currency, sharedCurrency, rates) === null,
-  );
-  const hasConvertedRow = rows.some(
-    (row) => convertedCents(row.amountCents, row.currency, sharedCurrency, rates) !== null,
-  );
+  const viewToggle = hasViewToggle ? (
+    <PillTabs
+      searchParam="plan"
+      currentTab={view}
+      className="mt-0"
+      tabs={[
+        { key: 'converted', label: 'Converted' },
+        { key: 'native', label: 'Native' },
+      ]}
+    />
+  ) : null;
+  const action =
+    viewToggle || shareAction ? (
+      <div className="flex flex-wrap items-center gap-2">
+        {viewToggle}
+        {shareAction}
+      </div>
+    ) : undefined;
 
   return (
     <SectionLine
       title="Settlement plan"
-      meta={rows.length > 0 ? `${rows.length} transfer${rows.length === 1 ? '' : 's'}` : 'Square'}
-      action={shareAction}
+      meta={
+        convertedUnavailable
+          ? 'Unavailable'
+          : rows.length > 0
+            ? `${rows.length} transfer${rows.length === 1 ? '' : 's'}`
+            : 'Square'
+      }
+      action={action}
     >
-      {rows.length > 0 ? (
+      {convertedUnavailable ? (
+        <p className="border-y border-line py-4 text-[12.5px] leading-relaxed text-body">
+          {unavailableNote(
+            sharedCurrency,
+            convertedUnavailable.reason,
+            convertedUnavailable.missingCurrencies,
+            convertedUnavailable.nonSharedPaymentCurrencies,
+          )}{' '}
+          Switch to the Native view for the per-currency breakdown.
+        </p>
+      ) : rows.length > 0 ? (
         <div className="border-t border-line">
           {rows.map((row) => {
             const isDebtor = row.debtorId === viewerId;
             const isCreditor = row.creditorId === viewerId;
-            const converted = convertedCents(row.amountCents, row.currency, sharedCurrency, rates);
             return (
               <div
                 key={`${row.debtorId}-${row.creditorId}-${row.currency}`}
@@ -80,35 +110,29 @@ export function GroupSettlementPlan({
                     <span className="ml-1.5 font-mono text-[9px] tracking-[0.08em] text-ink-muted uppercase">
                       {row.currency}
                     </span>
-                    {converted !== null ? (
-                      <span className="block text-[10.5px] text-ink-muted">
-                        ≈ <Money amount={converted / 100} currency={sharedCurrency} />
-                      </span>
-                    ) : null}
                   </p>
-                  {isDebtor && (
-                    <MarkGroupTransferButton
-                      groupId={groupId}
-                      debtorId={row.debtorId}
-                      creditorId={row.creditorId}
-                      currency={row.currency}
-                      label="Mark paid"
-                      title="Mark this group transfer as paid"
-                    />
-                  )}
-                  {isCreditor && (
-                    <MarkGroupTransferButton
-                      groupId={groupId}
-                      debtorId={row.debtorId}
-                      creditorId={row.creditorId}
-                      currency={row.currency}
-                      label="Mark received"
-                      title="Mark this group transfer as received"
-                    />
-                  )}
-                  {!isDebtor && !isCreditor && (
-                    <span className="text-[10px] text-ink-muted">Not your transfer</span>
-                  )}
+                  {view === 'converted' &&
+                    (isDebtor ? (
+                      <MarkGroupTransferButton
+                        groupId={groupId}
+                        debtorId={row.debtorId}
+                        creditorId={row.creditorId}
+                        currency={sharedCurrency}
+                        label="Mark paid"
+                        title="Mark this group transfer as paid"
+                      />
+                    ) : isCreditor ? (
+                      <MarkGroupTransferButton
+                        groupId={groupId}
+                        debtorId={row.debtorId}
+                        creditorId={row.creditorId}
+                        currency={sharedCurrency}
+                        label="Mark received"
+                        title="Mark this group transfer as received"
+                      />
+                    ) : (
+                      <span className="text-[10px] text-ink-muted">Not your transfer</span>
+                    ))}
                 </div>
               </div>
             );
@@ -119,20 +143,23 @@ export function GroupSettlementPlan({
           Everyone&apos;s square — nothing to send.
         </p>
       )}
-      <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
-        Simplified plan: fewer transfers, same total balances. Original expense shares stay as
-        recorded.
-      </p>
-      {hasConvertedRow ? (
-        <p className="mt-1 text-[10.5px] leading-relaxed text-ink-muted">
-          Approximate equivalents in {sharedCurrency} use rates saved for this group.
+      {view === 'native' ? (
+        <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
+          Reference breakdown — settle in the converted view.
         </p>
-      ) : null}
-      {hasMissingConversion ? (
-        <p className="mt-1 text-[10.5px] leading-relaxed text-ink-muted">
-          Some rows show native amounts only — no conversion rate into {sharedCurrency} was saved.
-        </p>
-      ) : null}
+      ) : (
+        <>
+          <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
+            Simplified plan: fewer transfers, same total balances. Original expense shares stay as
+            recorded.
+          </p>
+          {convertedUnavailable ? null : (
+            <p className="mt-1 text-[10.5px] leading-relaxed text-ink-muted">
+              Transfers are in {sharedCurrency}.
+            </p>
+          )}
+        </>
+      )}
     </SectionLine>
   );
 }

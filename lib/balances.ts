@@ -13,10 +13,16 @@ import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { convertCentsToTarget } from '@/lib/group-currency';
 import {
+  createCachedRateFetch,
+  resolveGroupConvertedPlan,
+} from '@/lib/group-converted-plan-server';
+import {
   createExpenseRateResolver,
   resolveGroupCurrencyRates,
   type ExpenseRateResolver,
+  type FetchExchangeRate,
 } from '@/lib/group-currency-rates';
+import type { GroupSettlementPlanRow } from '@/lib/group-ledger';
 import { loadGroupLedgersForUser, type GroupLedgerData } from '@/lib/group-ledger-queries';
 import {
   hasOutstandingShare,
@@ -159,23 +165,38 @@ interface PairRows {
 
 type GroupPairRows = { owedToMeRows: ShareRow[]; iOweRows: ShareRow[] };
 
+type GroupPlanEntry = { group: GroupLedgerData; rows: GroupSettlementPlanRow[] };
+
+async function loadCanonicalGroupPlans(
+  ledgers: readonly GroupLedgerData[],
+  fetchRate: FetchExchangeRate,
+): Promise<GroupPlanEntry[]> {
+  return Promise.all(
+    ledgers.map(async (group) => {
+      const { converted } = await resolveGroupConvertedPlan(group, fetchRate);
+      return { group, rows: converted.ok ? converted.plan : group.ledger.plan };
+    }),
+  );
+}
+
 // Simplified group transfers are pair balances too: a viewer's group plan row
 // becomes a synthetic share row for the other member in that row. Direct and
 // group rows are merged only for display; the group ledger stays the source.
 async function groupPlanShareRows(
-  ledgers: readonly GroupLedgerData[],
+  planEntries: readonly GroupPlanEntry[],
   viewerId: string,
   viewerCurrency: Currency,
   counterparties: ReadonlyMap<string, Counterparty>,
+  fetchRate: FetchExchangeRate,
   onlyOtherId?: string,
 ): Promise<GroupPairRows> {
   const owedToMeRows: ShareRow[] = [];
   const iOweRows: ShareRow[] = [];
 
-  const relevant = ledgers
-    .map((group) => ({
+  const relevant = planEntries
+    .map(({ group, rows }) => ({
       group,
-      rows: group.ledger.plan.filter((row) => {
+      rows: rows.filter((row) => {
         if (row.debtorId !== viewerId && row.creditorId !== viewerId) return false;
         const otherId = row.debtorId === viewerId ? row.creditorId : row.debtorId;
         return !onlyOtherId || otherId === onlyOtherId;
@@ -190,7 +211,7 @@ async function groupPlanShareRows(
       rates: await resolveGroupCurrencyRates(
         group.expenses,
         viewerCurrency,
-        undefined,
+        fetchRate,
         rows.map((row) => row.currency),
       ),
     })),
@@ -239,9 +260,11 @@ async function loadGroupPairRows(
   viewerCurrency: Currency,
   ledgers: readonly GroupLedgerData[],
 ): Promise<GroupPairRows> {
+  const fetchRate = createCachedRateFetch();
+  const planEntries = await loadCanonicalGroupPlans(ledgers, fetchRate);
   const ids = new Set<string>();
-  for (const group of ledgers) {
-    for (const row of group.ledger.plan) {
+  for (const { rows } of planEntries) {
+    for (const row of rows) {
       if (row.debtorId === userId) ids.add(row.creditorId);
       else if (row.creditorId === userId) ids.add(row.debtorId);
     }
@@ -253,7 +276,7 @@ async function loadGroupPairRows(
     select: { id: true, name: true, phone: true, isRegistered: true },
   });
   const counterparties = new Map<string, Counterparty>(users.map((user) => [user.id, user]));
-  return groupPlanShareRows(ledgers, userId, viewerCurrency, counterparties);
+  return groupPlanShareRows(planEntries, userId, viewerCurrency, counterparties, fetchRate);
 }
 
 // Home currency + every direct unsettled split in both directions + the
@@ -608,11 +631,14 @@ export async function getPairDetail(
 
   // Simplified group transfers between this pair count toward the headline and
   // the group breakdown, but stay out of the direct expense ledger below.
+  const fetchRate = createCachedRateFetch();
+  const planEntries = await loadCanonicalGroupPlans(groupLedgers, fetchRate);
   const groupRows = await groupPlanShareRows(
-    groupLedgers,
+    planEntries,
     userId,
     viewerCurrency,
     new Map([[otherUserId, counterparty]]),
+    fetchRate,
     otherUserId,
   );
   owedToMeRows.push(...groupRows.owedToMeRows);
