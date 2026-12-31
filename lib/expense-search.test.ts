@@ -107,10 +107,16 @@ describe('buildActivityWhere', () => {
     }
   });
 
-  it('restricts a group id to membership', () => {
+  it('restricts a group id to membership and includes every group expense', () => {
     const where = buildActivityWhere('me', 'all', { group: 'group-1' });
-    expect(where.AND).toEqual(
+    const and = where.AND as unknown[];
+    expect(and).toEqual(
       expect.arrayContaining([{ group: { id: 'group-1', members: { some: { userId: 'me' } } } }]),
+    );
+    expect(and).not.toEqual(
+      expect.arrayContaining([
+        { OR: [{ paidById: 'me' }, { splits: { some: { userId: 'me' } } }] },
+      ]),
     );
   });
 

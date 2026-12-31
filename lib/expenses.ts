@@ -237,6 +237,8 @@ export type ActivityItem = {
   groupOpen: boolean;
   /** The owning group is archived, so the expense itself is not editable. */
   groupArchived: boolean;
+  /** The viewer paid for this expense or holds one of its splits. */
+  involved: boolean;
 };
 
 export type { ActivityFilter } from '@/lib/expense-search';
@@ -312,6 +314,7 @@ function mapActivityItem(
     groupId: e.groupId,
     groupOpen,
     groupArchived: e.group?.archivedAt != null,
+    involved: isPayer || mySplit !== undefined,
   };
 }
 

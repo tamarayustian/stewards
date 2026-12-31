@@ -25,7 +25,7 @@ export function activityRowActions(item: ActivityItem, readOnly = false): Activi
       markUnpaid: false,
       markReceived: false,
       remind: false,
-      manage: !readOnly && !item.groupArchived,
+      manage: !readOnly && !item.groupArchived && item.involved,
     };
   }
 

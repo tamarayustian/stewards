@@ -97,11 +97,13 @@ export function ActivityFeed({
 
           {rows.map(({ item, actions }, index) => {
             const isGroup = item.groupId !== null;
-            const amount = item.isPayer
+            const amount = isGroup
               ? item.amount
-              : item.unsettled
-                ? item.myShare
-                : item.shareAmount;
+              : item.isPayer
+                ? item.amount
+                : item.unsettled
+                  ? item.myShare
+                  : item.shareAmount;
             const tone = isGroup
               ? item.groupOpen
                 ? 'pending'

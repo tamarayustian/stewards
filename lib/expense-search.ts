@@ -87,12 +87,16 @@ export function buildActivityWhere(
   filter: ActivityFilter,
   { q, group }: { q?: string; group?: string } = {},
 ): Prisma.ExpenseWhereInput {
+  const resolvedGroup = parseExpenseGroup(group);
   const and: Prisma.ExpenseWhereInput[] = [
     { OR: [{ groupId: null }, { group: { deletedAt: null } }] },
-    { OR: [{ paidById: userId }, { splits: { some: { userId } } }] },
   ];
 
-  const resolvedGroup = parseExpenseGroup(group);
+  // Group activity is the group's full history; personal feeds stay limited to
+  // expenses the viewer paid or shares.
+  if (resolvedGroup === 'all' || resolvedGroup === 'direct') {
+    and.push({ OR: [{ paidById: userId }, { splits: { some: { userId } } }] });
+  }
   if (resolvedGroup === 'direct') {
     and.push({ groupId: null });
   } else if (resolvedGroup !== 'all') {
