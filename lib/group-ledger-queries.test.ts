@@ -66,6 +66,8 @@ function seedGroup(id: string, name: string, deletedAt: Date | null = null) {
         rate: null,
         rateToCurrency: null,
         paidById: 'u1',
+        note: 'Dinner',
+        occurredAt: date,
         createdAt: date,
         splits: [
           { userId: 'u1', amount: dec('40') },
@@ -118,8 +120,23 @@ describe('loadGroupLedgersForUser', () => {
         amountCents: 50_00,
       },
     ]);
+    expect(trip.memberIds).toEqual(['u1']);
     expect(trip.expenses).toEqual([
-      { amount: dec('100'), currency: 'HKD', rate: null, rateToCurrency: null },
+      { amount: dec('100'), currency: 'HKD', rate: null, rateToCurrency: null, createdAt: date },
+    ]);
+    expect(trip.snapshotExpenses).toEqual([
+      {
+        note: 'Dinner',
+        occurredAt: date,
+        createdAt: date,
+        currency: 'HKD',
+        amount: dec('100'),
+        paidById: 'u1',
+        splits: [
+          { userId: 'u1', amount: dec('40') },
+          { userId: 'u2', amount: dec('60') },
+        ],
+      },
     ]);
     expect(trip.payments).toEqual([
       {

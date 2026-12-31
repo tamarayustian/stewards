@@ -2,12 +2,18 @@ import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
+import type { GroupCurrencyRate } from '@/lib/group-currency';
+import { resolveGroupCurrencyRates } from '@/lib/group-currency-rates';
 import type { GroupSettlementPlanRow } from '@/lib/group-ledger';
 import {
   loadGroupLedgerData,
   loadGroupLedgersForUser,
   type GroupLedgerPaymentRow,
 } from '@/lib/group-ledger-queries';
+import {
+  listActiveGroupPlanShares,
+  type ActiveGroupPlanShare,
+} from '@/lib/group-plan-share-queries';
 import { isAccountBackedMember, toGroupRole, type GroupRole } from '@/lib/group-roles';
 import { debtOutstandingDecimal, hasOutstandingDebt } from '@/lib/outstanding';
 import { buildActivityWhere, type ActivityFilter } from '@/lib/expense-search';
@@ -430,14 +436,22 @@ export type GroupDetail = {
   openTransferCount: number;
   /** Alias kept for existing callers until the UI reads openTransferCount. */
   unsettledCount: number;
+  sharedCurrency: string;
+  /** Resolved conversion rates into sharedCurrency keyed by source currency. */
+  rates: Record<string, GroupCurrencyRate | null>;
+  /** Alias for `rates`, kept alongside the explicit currency name. */
+  sharedCurrencyRates: Record<string, GroupCurrencyRate | null>;
+  /** Alias kept for existing callers until the UI reads sharedCurrency. */
   viewerCurrency: string;
   balances: GroupBalances;
   plan: GroupSettlementPlanRow[];
   payments: GroupLedgerPaymentRow[];
+  /** Active share links created by the viewer for this group. */
+  sharedPlanLinks: ActiveGroupPlanShare[];
 };
 
 export async function getGroup(groupId: string, userId: string): Promise<GroupDetail | null> {
-  const [group, viewer, ledgerData] = await Promise.all([
+  const [group, ledgerData, sharedPlanLinks] = await Promise.all([
     db.group.findFirst({
       where: { id: groupId, deletedAt: null, members: { some: { userId } } },
       include: {
@@ -450,12 +464,15 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
         },
       },
     }),
-    db.user.findUnique({ where: { id: userId }, select: { currency: true } }),
     loadGroupLedgerData(db, groupId),
+    listActiveGroupPlanShares(groupId, userId),
   ]);
   if (!group || !ledgerData) return null;
 
-  const viewerCurrency = viewer?.currency ?? 'HKD';
+  const sharedCurrency = group.sharedCurrency || ledgerData.sharedCurrency;
+  const ratesMap = await resolveGroupCurrencyRates(ledgerData.expenses, sharedCurrency);
+  const rates: Record<string, GroupCurrencyRate | null> = {};
+  for (const [currency, entry] of ratesMap) rates[currency] = entry;
   const viewerMembership = group.members.find((m) => m.userId === userId);
   const members = group.members.map((m) => ({
     id: m.user.id,
@@ -489,15 +506,20 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     expenseCount: ledgerData.expenses.length,
     openTransferCount: plan.length,
     unsettledCount: plan.length,
-    viewerCurrency,
+    sharedCurrency,
+    rates,
+    sharedCurrencyRates: rates,
+    viewerCurrency: sharedCurrency,
     balances: summarizeGroupBalances(
       ledgerData.ledger,
       ledgerData.expenses,
       userId,
-      viewerCurrency,
+      sharedCurrency,
+      ratesMap,
     ),
     plan,
     payments: ledgerData.payments,
+    sharedPlanLinks,
   };
 }
 

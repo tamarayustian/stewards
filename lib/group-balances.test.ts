@@ -1,6 +1,7 @@
 import { Prisma } from '@/lib/generated/prisma/client';
 import { describe, expect, it } from 'vitest';
 
+import type { GroupCurrencyRate } from './group-currency';
 import { summarizeGroupBalances, type GroupExpenseRow } from './group-balances';
 import { buildGroupLedger, type GroupLedgerExpense, type GroupLedgerPayment } from './group-ledger';
 
@@ -16,12 +17,14 @@ function expense(input: {
   amount: string;
   currency?: string;
   rate?: string | null;
+  rateToCurrency?: string | null;
   paidById: string;
   splits: [userId: string, amount: string][];
   createdAt?: Date;
 }): { ledgerExpense: GroupLedgerExpense; row: GroupExpenseRow } {
   const currency = input.currency ?? 'HKD';
   const rate = input.rate ?? null;
+  const rateToCurrency = input.rateToCurrency ?? (currency === 'HKD' ? null : 'HKD');
   const createdAt = input.createdAt ?? new Date('2026-11-01T00:00:00Z');
   return {
     ledgerExpense: {
@@ -29,28 +32,38 @@ function expense(input: {
       currency,
       createdAt,
       rate,
+      rateToCurrency,
       splits: input.splits.map(([userId, amount]) => ({ userId, amount })),
     },
-    row: { amount: d(input.amount), currency, rate },
+    row: { amount: d(input.amount), currency, rate, rateToCurrency, createdAt },
   };
 }
 
 function summarize(
   items: ReturnType<typeof expense>[],
   viewerId: string,
-  viewerCurrency: string,
+  sharedCurrency: string,
   payments: GroupLedgerPayment[] = [],
+  rates?: ReadonlyMap<string, GroupCurrencyRate | null>,
 ) {
   const ledger = buildGroupLedger({
     expenses: items.map((item) => item.ledgerExpense),
     payments,
     names,
   });
+  const resolved =
+    rates ??
+    new Map<string, GroupCurrencyRate | null>(
+      items
+        .filter((item) => item.row.rate && item.row.currency !== sharedCurrency)
+        .map((item) => [item.row.currency, { rate: item.row.rate!, toCurrency: sharedCurrency }]),
+    );
   return summarizeGroupBalances(
     ledger,
     items.map((item) => item.row),
     viewerId,
-    viewerCurrency,
+    sharedCurrency,
+    resolved,
   );
 }
 
@@ -149,5 +162,79 @@ describe('summarizeGroupBalances', () => {
     expect(result.viewerOwes.toFixed(2)).toBe('39.00');
     expect(result.memberNets.get('me')?.toFixed(2)).toBe('61.00');
     expect(result.memberNets.get('a')?.toFixed(2)).toBe('-61.00');
+    expect(result.unconvertedCurrencies).toEqual([]);
+  });
+
+  it('converts into the group shared currency using resolved rates', () => {
+    const usd = expense({
+      amount: '10',
+      currency: 'USD',
+      rate: '7.8',
+      paidById: 'a',
+      splits: [
+        ['a', '5'],
+        ['me', '5'],
+      ],
+    });
+    const result = summarize(
+      [usd],
+      'me',
+      'HKD',
+      [],
+      new Map([['USD', { rate: '7.8', toCurrency: 'HKD' }]]),
+    );
+
+    expect(result.total.toFixed(2)).toBe('78.00');
+    expect(result.viewerOwes.toFixed(2)).toBe('39.00');
+    expect(result.unconvertedCurrencies).toEqual([]);
+  });
+
+  it('skips unconverted currencies and reports them instead of faking one-to-one', () => {
+    const jpy = expense({
+      amount: '1000',
+      currency: 'JPY',
+      rate: null,
+      rateToCurrency: null,
+      paidById: 'a',
+      splits: [
+        ['a', '500'],
+        ['me', '500'],
+      ],
+    });
+    const result = summarize(
+      [jpy],
+      'me',
+      'HKD',
+      [],
+      new Map<string, GroupCurrencyRate | null>([['JPY', null]]),
+    );
+
+    expect(result.total.toFixed(2)).toBe('0.00');
+    expect(result.memberNets.has('me')).toBe(false);
+    expect(result.viewerOwes.toFixed(2)).toBe('0.00');
+    expect(result.unconvertedCurrencies).toEqual(['JPY']);
+  });
+
+  it('rounds converted plan positions with exact cent math', () => {
+    const cny = expense({
+      amount: '3.33',
+      currency: 'CNY',
+      rate: '1.005',
+      paidById: 'a',
+      splits: [
+        ['a', '1.00'],
+        ['me', '2.33'],
+      ],
+    });
+    const result = summarize(
+      [cny],
+      'me',
+      'HKD',
+      [],
+      new Map([['CNY', { rate: '1.005', toCurrency: 'HKD' }]]),
+    );
+
+    expect(result.total.toFixed(2)).toBe('3.35');
+    expect(result.viewerOwes.toFixed(2)).toBe('2.34');
   });
 });

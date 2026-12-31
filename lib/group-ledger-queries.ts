@@ -3,6 +3,7 @@ import type { Prisma } from '@/lib/generated/prisma/client';
 
 import type { GroupExpenseRow } from './group-balances';
 import { buildGroupLedger, type GroupLedger } from './group-ledger';
+import type { GroupPlanShareExpense } from './group-plan-share';
 
 export type GroupLedgerClient = Prisma.TransactionClient | typeof db;
 
@@ -22,8 +23,10 @@ export type GroupLedgerData = {
   sharedCurrency: string;
   archivedAt: Date | null;
   names: Map<string, string>;
+  memberIds: string[];
   ledger: GroupLedger;
   expenses: GroupExpenseRow[];
+  snapshotExpenses: GroupPlanShareExpense[];
   payments: GroupLedgerPaymentRow[];
 };
 
@@ -32,7 +35,10 @@ const groupLedgerSelect = {
   name: true,
   sharedCurrency: true,
   archivedAt: true,
-  members: { select: { userId: true, user: { select: { name: true } } } },
+  members: {
+    select: { userId: true, user: { select: { name: true } } },
+    orderBy: [{ joinedAt: 'asc' }, { userId: 'asc' }],
+  },
   expenses: {
     where: { deletedAt: null },
     select: {
@@ -41,6 +47,8 @@ const groupLedgerSelect = {
       rate: true,
       rateToCurrency: true,
       paidById: true,
+      note: true,
+      occurredAt: true,
       createdAt: true,
       splits: { select: { userId: true, amount: true } },
     },
@@ -116,12 +124,23 @@ function assembleGroup(group: GroupLedgerGroupRow, names: Map<string, string>): 
     sharedCurrency: group.sharedCurrency,
     archivedAt: group.archivedAt,
     names: new Map(names),
+    memberIds: group.members.map((member) => member.userId),
     ledger,
     expenses: group.expenses.map((expense) => ({
       amount: expense.amount,
       currency: expense.currency,
       rate: expense.rate,
       rateToCurrency: expense.rateToCurrency,
+      createdAt: expense.createdAt,
+    })),
+    snapshotExpenses: group.expenses.map((expense) => ({
+      note: expense.note,
+      occurredAt: expense.occurredAt,
+      createdAt: expense.createdAt,
+      currency: expense.currency,
+      amount: expense.amount,
+      paidById: expense.paidById,
+      splits: expense.splits.map((split) => ({ userId: split.userId, amount: split.amount })),
     })),
     payments: group.settlements.map((payment) => ({
       id: payment.id,

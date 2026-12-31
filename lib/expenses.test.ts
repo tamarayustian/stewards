@@ -23,6 +23,7 @@ const fake = vi.hoisted(() => {
     splits: [] as Row[],
     groups: [] as Row[],
     groupMembers: [] as Row[],
+    planShares: [] as Row[],
     queries: [] as Query[],
   };
 
@@ -113,6 +114,10 @@ const fake = vi.hoisted(() => {
         return state.groupMembers.filter((member) => matches(member, where));
       },
     },
+    groupPlanShare: {
+      findMany: async ({ where }: { where: Row }) =>
+        state.planShares.filter((share) => matches(share, where)),
+    },
   };
 
   return { state, db };
@@ -189,6 +194,7 @@ function seedExpense(input: {
 function seedGroup(input: {
   id: string;
   name: string;
+  sharedCurrency?: string;
   archivedAt?: Date | null;
   members: { userId: string; role?: string }[];
   expenses?: {
@@ -197,6 +203,7 @@ function seedGroup(input: {
     amount: string;
     currency?: string;
     rate?: string | null;
+    rateToCurrency?: string | null;
     createdAt?: Date;
     splits: { userId: string; amount: string }[];
   }[];
@@ -234,6 +241,7 @@ function seedGroup(input: {
       amount: dec(expense.amount),
       currency: expense.currency ?? 'HKD',
       rate: expense.rate ?? null,
+      rateToCurrency: expense.rateToCurrency ?? null,
       note: null as string | null,
       paidById: expense.payerId,
       paidBy: { name: NAMES[expense.payerId] ?? expense.payerId },
@@ -260,6 +268,7 @@ function seedGroup(input: {
   const group = {
     id: input.id,
     name: input.name,
+    sharedCurrency: input.sharedCurrency ?? 'HKD',
     description: null as string | null,
     archivedAt,
     deletedAt: null as Date | null,
@@ -292,6 +301,7 @@ beforeEach(() => {
   fake.state.splits.length = 0;
   fake.state.groups.length = 0;
   fake.state.groupMembers.length = 0;
+  fake.state.planShares.length = 0;
   fake.state.queries.length = 0;
   seedUser(ME);
   seedUser(ALEX);
@@ -602,6 +612,78 @@ describe('getGroup', () => {
     expect(group!.payments).toEqual([
       expect.objectContaining({ fromUserId: ME, toUserId: SAM, note: 'deposit' }),
     ]);
+    expect(group!.sharedCurrency).toBe('HKD');
+    expect(group!.viewerCurrency).toBe('HKD');
+    expect(group!.sharedPlanLinks).toEqual([]);
+    expect(group!.balances.unconvertedCurrencies).toEqual([]);
+  });
+
+  it('computes balances in the group shared currency and only lists the viewer active links', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'USD',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'USD',
+          splits: [
+            { userId: ME, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+        {
+          payerId: ME,
+          amount: '100.00',
+          currency: 'HKD',
+          rate: '0.13',
+          rateToCurrency: 'USD',
+          createdAt: new Date('2026-11-02T00:00:00Z'),
+          splits: [
+            { userId: ME, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+    });
+    const future = new Date(Date.now() + 60 * 60 * 1000);
+    const past = new Date(Date.now() - 60 * 60 * 1000);
+    const share = (overrides: Record<string, unknown>) => ({
+      id: 'share',
+      token: 'token',
+      groupId: 'trip',
+      createdById: ME,
+      revokedAt: null,
+      createdAt: new Date(),
+      expiresAt: future,
+      ...overrides,
+    });
+    fake.state.planShares.push(
+      share({ id: 'active', token: 'active-token' }),
+      share({ id: 'revoked', token: 'revoked-token', revokedAt: new Date() }),
+      share({ id: 'expired', token: 'expired-token', expiresAt: past }),
+      share({ id: 'other-user', token: 'other-token', createdById: ALEX }),
+      share({ id: 'other-group', token: 'other-group-token', groupId: 'elsewhere' }),
+    );
+
+    const group = await getGroup('trip', ME);
+
+    expect(group).not.toBeNull();
+    expect(group!.sharedCurrency).toBe('USD');
+    expect(group!.viewerCurrency).toBe('USD');
+    expect(group!.rates).toEqual({
+      HKD: { rate: '0.13', toCurrency: 'USD' },
+      USD: { rate: '1', toCurrency: 'USD' },
+    });
+    expect(group!.sharedCurrencyRates).toEqual(group!.rates);
+    expect(group!.balances.total.toFixed(2)).toBe('113.00');
+    expect(group!.balances.memberNets.get(ME)?.toFixed(2)).toBe('-43.50');
+    expect(group!.balances.memberNets.get(ALEX)?.toFixed(2)).toBe('43.50');
+    expect(group!.balances.viewerOwes.toFixed(2)).toBe('50.00');
+    expect(group!.balances.owedToViewer.toFixed(2)).toBe('6.50');
+    expect(group!.sharedPlanLinks.map((link) => link.token)).toEqual(['active-token']);
   });
 });
 

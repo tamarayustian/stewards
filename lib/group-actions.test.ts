@@ -20,11 +20,12 @@ const fake = vi.hoisted(() => {
     $transaction: vi.fn(),
     $queryRaw: vi.fn(),
     group: { create: vi.fn(), update: vi.fn(), findFirst: vi.fn() },
-    user: { findUnique: vi.fn(), findFirst: vi.fn() },
+    user: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
     contact: { findMany: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
     expense: { findFirst: vi.fn() },
     expenseSplit: { findFirst: vi.fn() },
     settlement: { findFirst: vi.fn(), findUnique: vi.fn() },
+    groupPlanShare: { findFirst: vi.fn(), update: vi.fn(), findMany: vi.fn() },
   };
   return { db };
 });
@@ -32,6 +33,7 @@ const fake = vi.hoisted(() => {
 vi.mock('@/lib/db', () => ({ default: fake.db }));
 vi.mock('@/lib/auth', () => ({ getCurrentUser: vi.fn() }));
 vi.mock('@/lib/invites', () => ({ resolveInvitesForEmail: vi.fn() }));
+vi.mock('@/lib/rates-server', () => ({ fetchExchangeRateServer: vi.fn() }));
 vi.mock('@/lib/settlements', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/settlements')>();
   return { ...actual, rebuildPairAllocations: vi.fn(), resetPayerSelfSplit: vi.fn() };
@@ -42,6 +44,7 @@ vi.mock('next/headers', () => ({ cookies: vi.fn(), headers: vi.fn() }));
 
 import { getCurrentUser } from '@/lib/auth';
 import { Prisma } from '@/lib/generated/prisma/client';
+import { fetchExchangeRateServer } from '@/lib/rates-server';
 import { rebuildPairAllocations, resetPayerSelfSplit } from '@/lib/settlements';
 import {
   addContactToGroup,
@@ -59,12 +62,15 @@ import {
   inviteToGroup,
   recordSettlement,
   renameGroup,
+  revokeGroupPlanShare,
   settleAll,
   settleExpense,
   settleGroupTransfer,
+  shareGroupPlan,
   transferGroupOwnership,
   unarchiveGroup,
   unsettleExpense,
+  updateGroupSharedCurrency,
 } from '@/app/(app)/actions';
 
 const GROUP = 'group-1';
@@ -112,6 +118,12 @@ type Tx = {
     update: ReturnType<typeof vi.fn>;
     deleteMany: ReturnType<typeof vi.fn>;
   };
+  groupPlanShare: {
+    create: ReturnType<typeof vi.fn>;
+    updateMany: ReturnType<typeof vi.fn>;
+    findFirst: ReturnType<typeof vi.fn>;
+    findMany: ReturnType<typeof vi.fn>;
+  };
 };
 
 function settlementRow(overrides: Record<string, unknown> = {}) {
@@ -135,12 +147,15 @@ function ledgerGroup(
     expenses?: unknown[];
     settlements?: unknown[];
     members?: { userId: string; user: { name: string } }[];
+    sharedCurrency?: string;
+    archivedAt?: Date | null;
   } = {},
 ) {
   return {
     id: GROUP,
     name: 'Trip',
-    archivedAt: null,
+    sharedCurrency: overrides.sharedCurrency ?? 'HKD',
+    archivedAt: overrides.archivedAt ?? null,
     members: overrides.members ?? [
       { userId: VIEWER.id, user: { name: 'Owner' } },
       { userId: PAYER, user: { name: 'Partner' } },
@@ -159,6 +174,9 @@ function ledgerExpense(
     amount,
     currency: 'HKD',
     rate: null,
+    rateToCurrency: null,
+    note: null,
+    occurredAt: null,
     paidById,
     createdAt: new Date('2026-01-15T00:00:00.000Z'),
     splits,
@@ -231,6 +249,12 @@ function makeTx(options: {
       update: vi.fn().mockResolvedValue({}),
       deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    groupPlanShare: {
+      create: vi.fn().mockResolvedValue({ id: 'share-1' }),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      findFirst: vi.fn().mockResolvedValue(null),
+      findMany: vi.fn().mockResolvedValue([]),
+    },
   };
 }
 
@@ -263,24 +287,74 @@ beforeEach(() => {
   fake.db.user.findFirst.mockReset();
   fake.db.contact.findUnique.mockReset();
   fake.db.contact.upsert.mockReset();
+  fake.db.user.findMany.mockReset();
   fake.db.expenseSplit.findFirst.mockReset();
   fake.db.settlement.findFirst.mockReset();
   fake.db.settlement.findUnique.mockReset();
+  fake.db.groupPlanShare.findFirst.mockReset();
+  fake.db.groupPlanShare.update.mockReset();
+  fake.db.groupPlanShare.findMany.mockReset();
+  vi.mocked(fetchExchangeRateServer).mockReset();
   vi.mocked(getCurrentUser).mockResolvedValue(VIEWER);
   fake.db.group.create.mockResolvedValue({ id: GROUP });
 });
 
 describe('createGroup', () => {
   it('creates the owner membership for the creator', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+
     await createGroup(undefined, fd({ name: 'Trip', description: 'Tokyo' }));
 
     expect(fake.db.group.create).toHaveBeenCalledWith({
       data: {
         name: 'Trip',
         description: 'Tokyo',
+        sharedCurrency: 'HKD',
         members: { create: { userId: VIEWER.id, role: 'owner' } },
       },
     });
+  });
+
+  it('defaults sharedCurrency from the creator home currency', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'USD' });
+
+    await createGroup(undefined, fd({ name: 'Trip' }));
+
+    expect(fake.db.group.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ sharedCurrency: 'USD' }),
+      }),
+    );
+  });
+
+  it('falls back to HKD when the creator currency is missing or invalid', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'NOPE' });
+
+    await createGroup(undefined, fd({ name: 'Trip' }));
+
+    expect(fake.db.group.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ sharedCurrency: 'HKD' }),
+      }),
+    );
+  });
+
+  it('accepts a valid shared currency choice without reading the user', async () => {
+    await createGroup(undefined, fd({ name: 'Trip', sharedCurrency: 'EUR' }));
+
+    expect(fake.db.user.findUnique).not.toHaveBeenCalled();
+    expect(fake.db.group.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ sharedCurrency: 'EUR' }),
+      }),
+    );
+  });
+
+  it('rejects an invalid shared currency before creating', async () => {
+    await expect(
+      createGroup(undefined, fd({ name: 'Trip', sharedCurrency: 'XXX' })),
+    ).resolves.toEqual({ error: 'Invalid currency.' });
+    expect(fake.db.group.create).not.toHaveBeenCalled();
   });
 });
 
@@ -648,6 +722,353 @@ describe('createExpense (member retention)', () => {
     ).resolves.toEqual({ error: 'Choose at least one person to split with.' });
     expect(fake.db.$transaction).not.toHaveBeenCalled();
   });
+
+  it('stores a group expense rate targeting the group shared currency and ignores client rate', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ rate: 0.14 });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      sharedCurrency: 'USD',
+      members: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+    tx.expense.create.mockResolvedValue({
+      id: 'expense-1',
+      groupId: GROUP,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          groupId: GROUP,
+          amount: '14.00',
+          paidById: VIEWER.id,
+          currency: 'CNY',
+          rate: '999',
+          rateCurrency: 'HKD',
+          occurredAt: '2026-01-15',
+          [`amount_${VIEWER.id}`]: '7.00',
+          [`amount_${PAYER}`]: '7.00',
+        }),
+      ),
+    ).resolves.toEqual({ ok: true });
+
+    expect(fetchExchangeRateServer).toHaveBeenCalledWith('CNY', 'USD');
+    expect(tx.expense.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          currency: 'CNY',
+          rate: '0.14',
+          rateCurrency: 'CNY',
+          rateToCurrency: 'USD',
+        }),
+      }),
+    );
+  });
+
+  it('leaves rate fields null when a group expense matches the shared currency', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      sharedCurrency: 'HKD',
+      members: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+    tx.expense.create.mockResolvedValue({
+      id: 'expense-1',
+      groupId: GROUP,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+
+    await createExpense(
+      undefined,
+      fd({
+        groupId: GROUP,
+        amount: '10.00',
+        paidById: VIEWER.id,
+        currency: 'HKD',
+        occurredAt: '2026-01-15',
+        [`amount_${VIEWER.id}`]: '5.00',
+        [`amount_${PAYER}`]: '5.00',
+      }),
+    );
+
+    expect(fetchExchangeRateServer).not.toHaveBeenCalled();
+    expect(tx.expense.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ rate: null, rateCurrency: null, rateToCurrency: null }),
+      }),
+    );
+  });
+
+  it('rejects a group expense when the target rate lookup fails', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'Rate lookup failed.' });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue({
+      id: GROUP,
+      sharedCurrency: 'USD',
+      members: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          groupId: GROUP,
+          amount: '14.00',
+          paidById: VIEWER.id,
+          currency: 'CNY',
+          occurredAt: '2026-01-15',
+          [`amount_${VIEWER.id}`]: '7.00',
+          [`amount_${PAYER}`]: '7.00',
+        }),
+      ),
+    ).resolves.toEqual({ error: 'Rate lookup failed.' });
+    expect(tx.expense.create).not.toHaveBeenCalled();
+  });
+
+  it('stores a direct expense rate targeting the creator home currency', async () => {
+    fake.db.user.findUnique.mockResolvedValue({ currency: 'HKD' });
+    fake.db.contact.findMany.mockResolvedValue([{ contactId: PAYER }]);
+    fake.db.user.findMany.mockResolvedValue([{ id: VIEWER.id }, { id: PAYER }]);
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.create.mockResolvedValue({
+      id: 'expense-1',
+      groupId: null,
+      paidById: VIEWER.id,
+      splits: [{ userId: VIEWER.id }, { userId: PAYER }],
+    });
+
+    await expect(
+      createExpense(
+        undefined,
+        fd({
+          amount: '10.00',
+          paidById: VIEWER.id,
+          currency: 'USD',
+          rate: '7.8',
+          rateCurrency: 'USD',
+          occurredAt: '2026-01-15',
+          participantId: [VIEWER.id, PAYER],
+          [`amount_${VIEWER.id}`]: '5.00',
+          [`amount_${PAYER}`]: '5.00',
+        }),
+      ),
+    ).resolves.toEqual({ ok: true });
+
+    expect(tx.expense.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          rate: '7.8',
+          rateCurrency: 'USD',
+          rateToCurrency: 'HKD',
+        }),
+      }),
+    );
+  });
+});
+
+describe('updateGroupSharedCurrency', () => {
+  const form = (currency = 'USD', groupId = GROUP) => fd({ groupId, currency });
+
+  it('lets the owner change the shared currency', async () => {
+    const tx = useTransaction(makeTx({ role: 'owner' }));
+
+    await expect(updateGroupSharedCurrency(undefined, form())).resolves.toEqual({});
+    expect(tx.group.update).toHaveBeenCalledWith({
+      where: { id: GROUP },
+      data: { sharedCurrency: 'USD' },
+    });
+  });
+
+  it.each(['member', 'admin', ''])('rejects role %j without writing', async (role) => {
+    const tx = useTransaction(makeTx({ role }));
+
+    await expect(updateGroupSharedCurrency(undefined, form())).resolves.toEqual({
+      error: 'Only the group owner can change this group currency.',
+    });
+    expect(tx.group.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-member and an archived group', async () => {
+    const memberTx = useTransaction(makeTx({ role: null }));
+    await expect(updateGroupSharedCurrency(undefined, form())).resolves.toEqual({
+      error: 'Group not found.',
+    });
+    expect(memberTx.group.update).not.toHaveBeenCalled();
+
+    const archivedTx = useTransaction(makeTx({ role: 'owner', archived: true }));
+    await expect(updateGroupSharedCurrency(undefined, form())).resolves.toEqual({
+      error: 'Unarchive this group to change its currency.',
+    });
+    expect(archivedTx.group.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid currency before opening a transaction', async () => {
+    await expect(updateGroupSharedCurrency(undefined, form('XXX'))).resolves.toEqual({
+      error: 'Invalid currency.',
+    });
+    expect(fake.db.$transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('shareGroupPlan', () => {
+  const form = () => fd({ groupId: GROUP });
+  const dinner = () => ({
+    ...ledgerExpense(
+      VIEWER.id,
+      [
+        { userId: VIEWER.id, amount: dec(4) },
+        { userId: PAYER, amount: dec(6) },
+      ],
+      dec(10),
+    ),
+    note: 'Dinner',
+    currency: 'HKD',
+    rate: '0.13',
+    rateToCurrency: 'USD',
+    occurredAt: new Date('2026-01-10T00:00:00.000Z'),
+  });
+
+  it('lets any member share an active group with frozen snapshot data', async () => {
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({ sharedCurrency: 'USD', expenses: [dinner()] }),
+    );
+
+    const result = await shareGroupPlan(undefined, form());
+
+    expect(result).toMatchObject({ ok: true, token: expect.any(String) });
+    if (!('token' in result) || !result.snapshot) throw new Error('expected share result');
+    expect(result.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(tx.groupPlanShare.create).toHaveBeenCalledTimes(1);
+    const saved = tx.groupPlanShare.create.mock.calls[0][0].data;
+    expect(saved).toMatchObject({
+      token: result.token,
+      groupId: GROUP,
+      createdById: VIEWER.id,
+      revokedAt: null,
+    });
+    expect(saved.snapshot).toEqual(result.snapshot);
+    expect(result.snapshot).toMatchObject({
+      version: 1,
+      groupName: 'Trip',
+      sharedCurrency: 'USD',
+    });
+    expect(result.snapshot.expenses[0]).toMatchObject({
+      note: 'Dinner',
+      currency: 'HKD',
+      amountCents: 1000,
+      paidByName: 'Owner',
+    });
+    expect(result.snapshot.plan).toEqual([
+      {
+        debtorName: 'Partner',
+        creditorName: 'Owner',
+        currency: 'HKD',
+        amountCents: 600,
+        convertedCents: 78,
+      },
+    ]);
+    expect(new Date(saved.snapshot.sharedAt).getTime()).toBe(
+      new Date(result.snapshot.sharedAt).getTime(),
+    );
+    expect(saved.expiresAt.getTime() - new Date(saved.snapshot.sharedAt).getTime()).toBe(
+      72 * 60 * 60 * 1000,
+    );
+    expect(new Date(saved.snapshot.expiresAt).getTime()).toBe(saved.expiresAt.getTime());
+  });
+
+  it('allows sharing an archived group', async () => {
+    const tx = useTransaction(makeTx({ role: 'owner', archived: true }));
+    tx.group.findFirst.mockResolvedValue(
+      ledgerGroup({ archivedAt: new Date('2026-11-01T00:00:00.000Z'), expenses: [dinner()] }),
+    );
+
+    await expect(shareGroupPlan(undefined, form())).resolves.toMatchObject({ ok: true });
+    expect(tx.groupPlanShare.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a non-member or deleted group before reading the ledger', async () => {
+    const nonMemberTx = useTransaction(makeTx({ role: null }));
+    await expect(shareGroupPlan(undefined, form())).resolves.toEqual({
+      error: 'Group not found.',
+    });
+    expect(nonMemberTx.group.findFirst).not.toHaveBeenCalled();
+    expect(nonMemberTx.groupPlanShare.create).not.toHaveBeenCalled();
+
+    const deletedTx = useTransaction(makeTx({ role: 'member' }));
+    deletedTx.$queryRaw.mockResolvedValue([{ id: GROUP, archivedAt: null, deletedAt: new Date() }]);
+    await expect(shareGroupPlan(undefined, form())).resolves.toEqual({
+      error: 'Group not found.',
+    });
+    expect(deletedTx.group.findFirst).not.toHaveBeenCalled();
+    expect(deletedTx.groupPlanShare.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a group with no active expenses', async () => {
+    const tx = useTransaction(makeTx({ role: 'owner' }));
+    tx.group.findFirst.mockResolvedValue(ledgerGroup());
+
+    await expect(shareGroupPlan(undefined, form())).resolves.toEqual({
+      error: 'Add an expense before sharing this group.',
+    });
+    expect(tx.groupPlanShare.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('revokeGroupPlanShare', () => {
+  const form = (groupId = GROUP) => fd({ shareId: 'share-1', groupId });
+
+  it('lets the creator revoke an active share and revalidates the group page', async () => {
+    fake.db.groupPlanShare.findFirst.mockResolvedValue({ id: 'share-1', groupId: GROUP });
+
+    await expect(revokeGroupPlanShare(undefined, form())).resolves.toEqual({ ok: true });
+    expect(fake.db.groupPlanShare.findFirst).toHaveBeenCalledWith({
+      where: {
+        id: 'share-1',
+        createdById: VIEWER.id,
+        revokedAt: null,
+        expiresAt: { gt: expect.any(Date) },
+        groupId: GROUP,
+      },
+      select: { id: true, groupId: true },
+    });
+    expect(fake.db.groupPlanShare.update).toHaveBeenCalledWith({
+      where: { id: 'share-1' },
+      data: { revokedAt: expect.any(Date) },
+    });
+  });
+
+  it('returns not found for another member, expired share, or wrong group without writing', async () => {
+    fake.db.groupPlanShare.findFirst.mockResolvedValue(null);
+
+    await expect(revokeGroupPlanShare(undefined, form('other-group'))).resolves.toEqual({
+      error: 'Share link not found.',
+    });
+    expect(fake.db.groupPlanShare.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdById: VIEWER.id,
+          revokedAt: null,
+          groupId: 'other-group',
+        }),
+      }),
+    );
+    expect(fake.db.groupPlanShare.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing share id without querying', async () => {
+    await expect(revokeGroupPlanShare(undefined, fd({ groupId: GROUP }))).resolves.toEqual({
+      error: 'Share link not found.',
+    });
+    expect(fake.db.groupPlanShare.findFirst).not.toHaveBeenCalled();
+  });
 });
 
 describe('renameGroup', () => {
@@ -864,6 +1285,10 @@ describe('deleteGroup', () => {
       where: { id: GROUP },
       data: { deletedAt: expect.any(Date) },
     });
+    expect(tx.groupPlanShare.updateMany).toHaveBeenCalledWith({
+      where: { groupId: GROUP, revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
     expect(rebuildPairAllocations).not.toHaveBeenCalled();
   });
 
@@ -924,6 +1349,7 @@ describe('deleteGroup', () => {
       error: 'Settle up before deleting this group.',
     });
     expect(tx.group.update).not.toHaveBeenCalled();
+    expect(tx.groupPlanShare.updateMany).not.toHaveBeenCalled();
   });
 
   it.each(['member', 'admin', ''])('rejects role %j before reading the ledger', async (role) => {
@@ -942,6 +1368,7 @@ describe('deleteGroup', () => {
     await expect(deleteGroup(undefined, form())).resolves.toEqual({ error: 'Group not found.' });
     expect(tx.group.findFirst).not.toHaveBeenCalled();
     expect(tx.group.update).not.toHaveBeenCalled();
+    expect(tx.groupPlanShare.updateMany).not.toHaveBeenCalled();
   });
 });
 

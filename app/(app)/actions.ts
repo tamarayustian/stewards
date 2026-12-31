@@ -21,7 +21,10 @@ import { type Currency, validateCurrency } from '@/lib/currencies';
 import { isFutureExpenseDate, parseExpenseDate } from '@/lib/expense-date';
 import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { ineligibleNewParticipants, normalizeParticipantIds } from '@/lib/expense-participants';
-import { fetchExchangeRate } from '@/lib/rates';
+import { fetchExchangeRateServer } from '@/lib/rates-server';
+import { resolveGroupCurrencyRates } from '@/lib/group-currency-rates';
+import { buildGroupPlanShareSnapshot } from '@/lib/group-plan-share';
+import { createShareToken } from '@/lib/group-plan-share-queries';
 import { lockGroupForMemberWrite, lockGroupForWrite } from '@/lib/group-locks';
 import { loadGroupLedgerData } from '@/lib/group-ledger-queries';
 import { canManageGroup, isAccountBackedMember } from '@/lib/group-roles';
@@ -140,20 +143,21 @@ export async function createExpense(_prev: unknown, formData: FormData) {
   });
   const homeCurrency = (viewer?.currency ?? 'HKD') as string;
 
-  let rate: string | null = null;
-  let rateCurrency: string | null = null;
+  // Direct expenses keep the creator's home currency as their rate target.
+  let directRate: string | null = null;
+  let directRateCurrency: string | null = null;
 
-  if (currencyCode !== homeCurrency) {
+  if (!groupId && currencyCode !== homeCurrency) {
     if (rawRate) {
-      rate = rawRate;
-      rateCurrency = rawRateCurrency;
+      directRate = rawRate;
+      directRateCurrency = rawRateCurrency;
     } else {
-      const rateResult = await fetchExchangeRate(currencyCode, homeCurrency as Currency);
+      const rateResult = await fetchExchangeRateServer(currencyCode, homeCurrency as Currency);
       if ('error' in rateResult) {
         return { error: rateResult.error };
       }
-      rate = String(rateResult.rate);
-      rateCurrency = currencyCode;
+      directRate = String(rateResult.rate);
+      directRateCurrency = currencyCode;
     }
   }
 
@@ -164,6 +168,9 @@ export async function createExpense(_prev: unknown, formData: FormData) {
   const result = await db.$transaction(
     async (tx) => {
       let splits = directSplits;
+      let rate = directRate;
+      let rateCurrency = directRateCurrency;
+      let rateToCurrency = directRate ? homeCurrency : null;
 
       if (groupId) {
         const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
@@ -183,6 +190,24 @@ export async function createExpense(_prev: unknown, formData: FormData) {
         });
         if (!group) {
           return { ok: false as const, error: 'Group not found.' };
+        }
+
+        // Group expenses target the group's shared currency. The target comes
+        // from the locked group row (never the client) so it stays consistent
+        // with the ledger; the server rate lookup runs under the group lock.
+        const targetCurrency = validateCurrency(group.sharedCurrency) ?? 'HKD';
+        if (currencyCode !== targetCurrency) {
+          const rateResult = await fetchExchangeRateServer(currencyCode, targetCurrency);
+          if ('error' in rateResult) {
+            return { ok: false as const, error: rateResult.error };
+          }
+          rate = String(rateResult.rate);
+          rateCurrency = currencyCode;
+          rateToCurrency = targetCurrency;
+        } else {
+          rate = null;
+          rateCurrency = null;
+          rateToCurrency = null;
         }
 
         // A group expense can involve any subset of current members; legacy callers
@@ -216,6 +241,7 @@ export async function createExpense(_prev: unknown, formData: FormData) {
           currency: currencyCode,
           rate,
           rateCurrency,
+          rateToCurrency,
           note,
           occurredAt,
           splits: { create: splits },
@@ -388,6 +414,10 @@ export async function deleteGroup(_prev: unknown, formData: FormData) {
       await tx.group.update({
         where: { id: groupId },
         data: { deletedAt: new Date() },
+      });
+      await tx.groupPlanShare.updateMany({
+        where: { groupId, revokedAt: null },
+        data: { revokedAt: new Date() },
       });
       return { ok: true as const };
     },
@@ -1630,15 +1660,30 @@ export async function createGroup(_prev: unknown, formData: FormData) {
 
   const name = (formData.get('name') as string)?.trim() ?? '';
   const description = (formData.get('description') as string)?.trim() || null;
+  const rawSharedCurrency = ((formData.get('sharedCurrency') as string) ?? '').trim();
 
   if (!name) {
     return { error: 'Enter a group name.' };
+  }
+
+  let sharedCurrency: string;
+  if (rawSharedCurrency) {
+    const valid = validateCurrency(rawSharedCurrency);
+    if (!valid) return { error: 'Invalid currency.' };
+    sharedCurrency = valid;
+  } else {
+    const creator = await db.user.findUnique({
+      where: { id: user.id },
+      select: { currency: true },
+    });
+    sharedCurrency = validateCurrency(creator?.currency ?? 'HKD') ?? 'HKD';
   }
 
   const group = await db.group.create({
     data: {
       name,
       description,
+      sharedCurrency,
       members: { create: { userId: user.id, role: 'owner' } },
     },
   });
@@ -1680,6 +1725,115 @@ export async function renameGroup(_prev: unknown, formData: FormData) {
 
 // Archive pauses the group workspace: no new expenses or invites. The ledger
 // itself stays settleable everywhere — archive must not trap an existing debt.
+export async function updateGroupSharedCurrency(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const groupId = (formData.get('groupId') as string) || '';
+  const currency = validateCurrency((formData.get('currency') as string) ?? '');
+  if (!currency) return { error: 'Invalid currency.' };
+
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+      if (!canManageGroup(locked.role)) return ownerOnly('change this group currency');
+      if (locked.group.archivedAt) {
+        return { ok: false as const, error: 'Unarchive this group to change its currency.' };
+      }
+
+      await tx.group.update({ where: { id: groupId }, data: { sharedCurrency: currency } });
+      return { ok: true as const };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
+
+  revalidateGroupPaths(groupId);
+  return {};
+}
+
+export async function shareGroupPlan(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const groupId = (formData.get('groupId') as string) || '';
+
+  const result = await db.$transaction(
+    async (tx) => {
+      const locked = await lockGroupForMemberWrite(tx, groupId, user.id);
+      if (!locked.ok) return locked;
+
+      const ledgerData = await loadGroupLedgerData(tx, groupId);
+      if (!ledgerData) return { ok: false as const, error: 'Group not found.' };
+      if (ledgerData.snapshotExpenses.length === 0) {
+        return { ok: false as const, error: 'Add an expense before sharing this group.' };
+      }
+
+      const rates = await resolveGroupCurrencyRates(ledgerData.expenses, ledgerData.sharedCurrency);
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 72 * 60 * 60 * 1000);
+      const token = createShareToken();
+      const snapshot = buildGroupPlanShareSnapshot({
+        groupName: ledgerData.name,
+        sharedCurrency: ledgerData.sharedCurrency,
+        sharedAt: now,
+        expiresAt,
+        memberIds: ledgerData.memberIds,
+        names: ledgerData.names,
+        expenses: ledgerData.snapshotExpenses,
+        plan: ledgerData.ledger.plan,
+        rates,
+      });
+
+      await tx.groupPlanShare.create({
+        data: {
+          token,
+          groupId,
+          createdById: user.id,
+          snapshot: snapshot as unknown as Prisma.InputJsonValue,
+          expiresAt,
+          revokedAt: null,
+        },
+      });
+      return { ok: true as const, token, snapshot };
+    },
+    { timeout: 20_000 },
+  );
+  if (!result.ok) return { error: result.error };
+
+  revalidateGroupPaths(groupId);
+  return { ok: true as const, token: result.token, snapshot: result.snapshot };
+}
+
+export async function revokeGroupPlanShare(_prev: unknown, formData: FormData) {
+  const user = await getCurrentUser();
+  if (!user) redirect('/login');
+
+  const shareId = (formData.get('shareId') as string) || '';
+  const groupId = (formData.get('groupId') as string) || '';
+  if (!shareId) return { error: 'Share link not found.' };
+
+  const share = await db.groupPlanShare.findFirst({
+    where: {
+      id: shareId,
+      createdById: user.id,
+      revokedAt: null,
+      expiresAt: { gt: new Date() },
+      ...(groupId ? { groupId } : {}),
+    },
+    select: { id: true, groupId: true },
+  });
+  if (!share) return { error: 'Share link not found.' };
+
+  await db.groupPlanShare.update({
+    where: { id: share.id },
+    data: { revokedAt: new Date() },
+  });
+  revalidateGroupPaths(share.groupId);
+  return { ok: true as const };
+}
+
 export async function archiveGroup(_prev: unknown, formData: FormData) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
