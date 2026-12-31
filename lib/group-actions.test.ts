@@ -1833,6 +1833,36 @@ describe('deleteExpense (member retention)', () => {
     });
     expect(rebuildPairAllocations).not.toHaveBeenCalled();
   });
+
+  it('lets a group member delete an expense they are not part of', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: GROUP,
+      paidById: PAYER,
+      splits: [{ userId: PAYER }],
+    });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+
+    await expect(deleteExpense(undefined, fd({ expenseId: 'expense-1' }))).resolves.toBeUndefined();
+
+    expect(tx.expense.update).toHaveBeenCalledWith({
+      where: { id: 'expense-1' },
+      data: { deletedAt: expect.any(Date) },
+    });
+  });
+
+  it('rejects a non-member who is not part of the expense', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: GROUP,
+      paidById: PAYER,
+      splits: [{ userId: PAYER }],
+    });
+    const tx = useTransaction(makeTx({ role: null }));
+
+    await expect(deleteExpense(undefined, fd({ expenseId: 'expense-1' }))).resolves.toEqual({
+      error: 'Expense not found.',
+    });
+    expect(tx.expense.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('editExpense (participant editing)', () => {
@@ -1888,6 +1918,51 @@ describe('editExpense (participant editing)', () => {
     expect(tx.settlementAllocation.deleteMany).not.toHaveBeenCalled();
     expect(resetPayerSelfSplit).not.toHaveBeenCalled();
     expect(rebuildPairAllocations).not.toHaveBeenCalled();
+  });
+
+  it('lets a group member edit an expense they are not part of', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: GROUP,
+      paidById: PAYER,
+      splits: [{ userId: PAYER }, { userId: 'user-3' }],
+    });
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.expense.findFirst.mockResolvedValue({
+      ...freshShape([PAYER, 'user-3'], PAYER),
+      groupId: GROUP,
+    });
+
+    await editExpense(
+      undefined,
+      editForm([PAYER, 'user-3'], { [PAYER]: '4.00', 'user-3': '6.00' }, PAYER),
+    );
+
+    expect(tx.expense.update).toHaveBeenCalledWith({
+      where: { id: 'expense-1' },
+      data: expect.objectContaining({ paidById: PAYER }),
+    });
+    expect(tx.expenseSplit.upsert).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a non-member editing an expense they are not part of', async () => {
+    fake.db.expense.findFirst.mockResolvedValue({
+      groupId: GROUP,
+      paidById: PAYER,
+      splits: [{ userId: PAYER }, { userId: 'user-3' }],
+    });
+    const tx = useTransaction(makeTx({ role: null }));
+    tx.expense.findFirst.mockResolvedValue({
+      ...freshShape([PAYER, 'user-3'], PAYER),
+      groupId: GROUP,
+    });
+
+    await expect(
+      editExpense(
+        undefined,
+        editForm([PAYER, 'user-3'], { [PAYER]: '4.00', 'user-3': '6.00' }, PAYER),
+      ),
+    ).resolves.toEqual({ error: 'Expense not found.' });
+    expect(tx.expense.update).not.toHaveBeenCalled();
   });
 
   it('adds a new group member to the split', async () => {

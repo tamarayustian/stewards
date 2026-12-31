@@ -19,6 +19,7 @@ import { resolveInvitesForEmail } from '@/lib/invites';
 import { createServerClient } from '@/lib/supabase';
 import { type Currency, validateCurrency } from '@/lib/currencies';
 import { isFutureExpenseDate, parseExpenseDate } from '@/lib/expense-date';
+import { canManageExpense, expenseManageWhere } from '@/lib/expense-access';
 import { lockExpenseForWrite } from '@/lib/expense-locks';
 import { ineligibleNewParticipants, normalizeParticipantIds } from '@/lib/expense-participants';
 import { fetchExchangeRateServer } from '@/lib/rates-server';
@@ -474,7 +475,7 @@ export async function deleteExpense(_prev: unknown, formData: FormData) {
     where: {
       id: expenseId,
       deletedAt: null,
-      OR: [{ paidById: user.id }, { splits: { some: { userId: user.id } } }],
+      ...expenseManageWhere(user.id),
     },
     select: {
       groupId: true,
@@ -496,6 +497,9 @@ export async function deleteExpense(_prev: unknown, formData: FormData) {
       if (expense.groupId) {
         const locked = await lockGroupForWrite(tx, expense.groupId);
         if (!locked.ok) return locked;
+        if (!(await canManageExpense(tx, expense, user.id))) {
+          return { ok: false as const, error: 'Expense not found.' };
+        }
         if (locked.group.archivedAt) {
           return {
             ok: false as const,
@@ -1524,7 +1528,7 @@ export async function editExpense(_prev: unknown, formData: FormData) {
     where: {
       id: expenseId,
       deletedAt: null,
-      OR: [{ paidById: user.id }, { splits: { some: { userId: user.id } } }],
+      ...expenseManageWhere(user.id),
     },
     include: { splits: { select: { userId: true } } },
   });
@@ -1609,10 +1613,7 @@ export async function editExpense(_prev: unknown, formData: FormData) {
           splits: { select: { id: true, userId: true } },
         },
       });
-      if (
-        !current ||
-        (current.paidById !== user.id && !current.splits.some((split) => split.userId === user.id))
-      ) {
+      if (!current || !(await canManageExpense(tx, current, user.id))) {
         return { ok: false as const, error: 'Expense not found.' };
       }
 

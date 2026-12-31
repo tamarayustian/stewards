@@ -26,7 +26,6 @@ function item(overrides: Partial<ActivityItem>): ActivityItem {
     groupId: null,
     groupOpen: false,
     groupArchived: true,
-    involved: true,
     ...overrides,
   };
 }
@@ -98,19 +97,5 @@ describe('activityRowActions', () => {
 
     expect(activityRowActions(archived)).toMatchObject({ manage: false });
     expect(activityRowActions(readOnly, true)).toMatchObject({ manage: false });
-  });
-
-  it('hides management on group rows the viewer is not part of', () => {
-    const actions = activityRowActions(
-      item({
-        groupId: 'group-1',
-        groupArchived: false,
-        involved: false,
-        isPayer: false,
-        myShare: zero,
-        shareAmount: zero,
-      }),
-    );
-    expect(actions.manage).toBe(false);
   });
 });

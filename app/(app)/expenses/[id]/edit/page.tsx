@@ -5,6 +5,7 @@ import { PageHead } from '@/components/page-head';
 import { getCurrentUser } from '@/lib/auth';
 import db from '@/lib/db';
 import { type Currency } from '@/lib/currencies';
+import { expenseManageWhere } from '@/lib/expense-access';
 import { expenseDateKey } from '@/lib/expense-date';
 import { listGroups, listUsersForDirect } from '@/lib/expenses';
 import { safeReturnTo } from '@/lib/return-to';
@@ -28,7 +29,7 @@ export default async function EditExpensePage({
     where: {
       id,
       deletedAt: null,
-      OR: [{ paidById: user.id }, { splits: { some: { userId: user.id } } }],
+      ...expenseManageWhere(user.id),
     },
     include: {
       splits: { include: { user: { select: { id: true, name: true } } } },
