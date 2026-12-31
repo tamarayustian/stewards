@@ -2,6 +2,7 @@ import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
+import { computeMemberCostShares, type MemberCostShare } from '@/lib/group-cost-share';
 import { convertCentsToTarget, type GroupCurrencyRate } from '@/lib/group-currency';
 import { createExpenseRateResolver, resolveGroupCurrencyRates } from '@/lib/group-currency-rates';
 import {
@@ -21,6 +22,7 @@ import {
 import { isAccountBackedMember, toGroupRole, type GroupRole } from '@/lib/group-roles';
 import { debtOutstandingDecimal, hasOutstandingDebt } from '@/lib/outstanding';
 import { buildActivityWhere, type ActivityFilter } from '@/lib/expense-search';
+import { toCents } from '@/lib/settlements';
 
 export type BalanceSummary = {
   youOwe: Prisma.Decimal;
@@ -541,6 +543,8 @@ export type GroupDetail = {
   payments: GroupLedgerPaymentRow[];
   /** Active share links created by the viewer for this group. */
   sharedPlanLinks: ActiveGroupPlanShare[];
+  /** Each member's personal cost share (their splits, including payer self-shares). */
+  memberCostShares: Map<string, MemberCostShare>;
 };
 
 export async function getGroup(groupId: string, userId: string): Promise<GroupDetail | null> {
@@ -590,6 +594,18 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     ? (converted.positions.get(sharedCurrency) ?? new Map<string, number>())
     : null;
   const balancesUnavailableReason = converted.ok ? null : converted.reason;
+  const memberCostShares = computeMemberCostShares({
+    expenses: ledgerData.snapshotExpenses.map((expense) => ({
+      currency: expense.currency,
+      splits: expense.splits.map((split) => ({
+        memberId: split.userId,
+        amountCents: toCents(split.amount),
+      })),
+    })),
+    memberIds: members.map((member) => member.id),
+    sharedCurrency,
+    rates: ratesMap,
+  });
 
   return {
     id: group.id,
@@ -634,6 +650,7 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
     plan,
     payments: ledgerData.payments,
     sharedPlanLinks,
+    memberCostShares,
   };
 }
 

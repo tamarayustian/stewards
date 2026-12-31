@@ -57,6 +57,19 @@ const fake = vi.hoisted(() => {
     });
   }
 
+  // Prisma's nested `where: { deletedAt: null }` hides soft-deleted relations.
+  function activeGroup(group: Row): Row {
+    const active = (rows: unknown) =>
+      Array.isArray(rows)
+        ? (rows as Row[]).filter((row) => (row.deletedAt ?? null) === null)
+        : rows;
+    return {
+      ...group,
+      ...('expenses' in group ? { expenses: active(group.expenses) } : {}),
+      ...('settlements' in group ? { settlements: active(group.settlements) } : {}),
+    };
+  }
+
   function matches(row: Row, where: Row): boolean {
     return Object.entries(where).every(([key, condition]) => {
       if (key === 'OR') return (condition as Row[]).some((branch) => matches(row, branch));
@@ -106,10 +119,12 @@ const fake = vi.hoisted(() => {
     group: {
       findMany: async ({ where }: { where: Row }) => {
         state.queries.push({ model: 'group', where });
-        return state.groups.filter((group) => matches(group, where));
+        return state.groups.filter((group) => matches(activeGroup(group), where)).map(activeGroup);
       },
-      findFirst: async ({ where }: { where: Row }) =>
-        state.groups.find((group) => matches(group, where)) ?? null,
+      findFirst: async ({ where }: { where: Row }) => {
+        const group = state.groups.find((row) => matches(activeGroup(row), where));
+        return group ? activeGroup(group) : null;
+      },
     },
     groupMember: {
       findMany: async ({ where }: { where: Row }) => {
@@ -133,7 +148,13 @@ const dec = (value: string) => new Prisma.Decimal(value);
 const ME = 'u-me';
 const ALEX = 'u-alex';
 const SAM = 'u-sam';
-const NAMES: Record<string, string> = { [ME]: 'Me', [ALEX]: 'Alex', [SAM]: 'Sam' };
+const LEE = 'u-lee';
+const NAMES: Record<string, string> = {
+  [ME]: 'Me',
+  [ALEX]: 'Alex',
+  [SAM]: 'Sam',
+  [LEE]: 'Lee',
+};
 
 const date = new Date('2026-11-01T00:00:00Z');
 
@@ -211,6 +232,7 @@ function seedGroup(input: {
     rate?: string | null;
     rateToCurrency?: string | null;
     createdAt?: Date;
+    deletedAt?: Date | null;
     splits: { userId: string; amount: string }[];
   }[];
   settlements?: {
@@ -255,7 +277,7 @@ function seedGroup(input: {
       group: { name: input.name, archivedAt, deletedAt: null as Date | null },
       occurredAt: expense.createdAt ?? date,
       createdAt: expense.createdAt ?? date,
-      deletedAt: null as Date | null,
+      deletedAt: expense.deletedAt ?? (null as Date | null),
       splits,
       _count: { splits: splits.length },
     };
@@ -313,6 +335,7 @@ beforeEach(() => {
   seedUser(ME);
   seedUser(ALEX);
   seedUser(SAM);
+  seedUser(LEE);
 });
 
 describe('getBalances', () => {
@@ -1084,6 +1107,78 @@ describe('getGroup', () => {
     expect(group!.balances.viewerOwes.toFixed(2)).toBe('0.00');
     // Native plan includes the legacy HKD payment as well as the USD expense row.
     expect(group!.nativePlan).toHaveLength(2);
+  });
+
+  it('exposes each member cost share, including shares paid by others and zero members', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'HKD',
+      members: [{ userId: ME }, { userId: ALEX }, { userId: SAM }, { userId: LEE }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          splits: [
+            { userId: ME, amount: '25.00' },
+            { userId: ALEX, amount: '25.00' },
+            { userId: SAM, amount: '50.00' },
+          ],
+        },
+        {
+          payerId: ME,
+          amount: '100.00',
+          currency: 'USD',
+          rate: '7.8',
+          rateToCurrency: 'HKD',
+          splits: [
+            { userId: ME, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+        {
+          payerId: SAM,
+          amount: '60.00',
+          deletedAt: new Date('2026-11-03T00:00:00Z'),
+          splits: [{ userId: ME, amount: '60.00' }],
+        },
+      ],
+      settlements: [{ fromUserId: ME, toUserId: ALEX, amount: '10.00' }],
+    });
+
+    const group = await getGroup('trip', ME);
+
+    expect(group).not.toBeNull();
+    expect(group!.memberCostShares.get(ME)).toEqual({
+      memberId: ME,
+      sharedCents: 25_00 + 390_00,
+      nativeCents: new Map([
+        ['HKD', 25_00],
+        ['USD', 50_00],
+      ]),
+      unconvertedCurrencies: [],
+    });
+    expect(group!.memberCostShares.get(ALEX)).toEqual({
+      memberId: ALEX,
+      sharedCents: 25_00 + 390_00,
+      nativeCents: new Map([
+        ['HKD', 25_00],
+        ['USD', 50_00],
+      ]),
+      unconvertedCurrencies: [],
+    });
+    expect(group!.memberCostShares.get(SAM)).toEqual({
+      memberId: SAM,
+      sharedCents: 50_00,
+      nativeCents: new Map([['HKD', 50_00]]),
+      unconvertedCurrencies: [],
+    });
+    expect(group!.memberCostShares.get(LEE)).toEqual({
+      memberId: LEE,
+      sharedCents: 0,
+      nativeCents: new Map(),
+      unconvertedCurrencies: [],
+    });
   });
 });
 
