@@ -19,6 +19,7 @@ export type GroupLedgerPaymentRow = {
 export type GroupLedgerData = {
   id: string;
   name: string;
+  sharedCurrency: string;
   archivedAt: Date | null;
   names: Map<string, string>;
   ledger: GroupLedger;
@@ -29,6 +30,7 @@ export type GroupLedgerData = {
 const groupLedgerSelect = {
   id: true,
   name: true,
+  sharedCurrency: true,
   archivedAt: true,
   members: { select: { userId: true, user: { select: { name: true } } } },
   expenses: {
@@ -37,6 +39,7 @@ const groupLedgerSelect = {
       amount: true,
       currency: true,
       rate: true,
+      rateToCurrency: true,
       paidById: true,
       createdAt: true,
       splits: { select: { userId: true, amount: true } },
@@ -110,6 +113,7 @@ function assembleGroup(group: GroupLedgerGroupRow, names: Map<string, string>): 
   return {
     id: group.id,
     name: group.name,
+    sharedCurrency: group.sharedCurrency,
     archivedAt: group.archivedAt,
     names: new Map(names),
     ledger,
@@ -117,6 +121,7 @@ function assembleGroup(group: GroupLedgerGroupRow, names: Map<string, string>): 
       amount: expense.amount,
       currency: expense.currency,
       rate: expense.rate,
+      rateToCurrency: expense.rateToCurrency,
     })),
     payments: group.settlements.map((payment) => ({
       id: payment.id,

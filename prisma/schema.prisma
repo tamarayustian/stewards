@@ -36,21 +36,24 @@ model User {
   sentSettlements     Settlement[] @relation("SettlementFrom")
   receivedSettlements Settlement[] @relation("SettlementTo")
   createdSettlements  Settlement[] @relation("SettlementCreatedBy")
+  createdPlanShares   GroupPlanShare[] @relation("GroupPlanShareCreator")
 }
 
 model Group {
-  id          String    @id @default(uuid())
-  name        String
-  description String?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  archivedAt  DateTime?
-  deletedAt   DateTime?
+  id             String    @id @default(uuid())
+  name           String
+  description    String?
+  sharedCurrency String    @default("HKD")
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  archivedAt     DateTime?
+  deletedAt      DateTime?
 
   members     GroupMember[]
   expenses    Expense[]
   invites     GroupInvite[]
   settlements Settlement[]
+  planShares  GroupPlanShare[]
 }
 
 model GroupMember {
@@ -90,6 +93,7 @@ model Expense {
   note      String?
   rate         String?
   rateCurrency String?
+  rateToCurrency String?
   occurredAt DateTime? @db.Date
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
@@ -228,6 +232,22 @@ model SettlementAllocation {
 
   @@unique([settlementId, splitId])
   @@index([splitId])
+}
+
+model GroupPlanShare {
+  id          String    @id @default(uuid())
+  token       String    @unique
+  groupId     String
+  group       Group     @relation(fields: [groupId], references: [id])
+  createdById String
+  createdBy   User      @relation("GroupPlanShareCreator", fields: [createdById], references: [id])
+  snapshot    Json
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([groupId, createdById])
+  @@index([expiresAt])
 }
 
 model LedgerEvent {

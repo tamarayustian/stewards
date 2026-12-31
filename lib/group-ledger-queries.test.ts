@@ -55,6 +55,7 @@ function seedGroup(id: string, name: string, deletedAt: Date | null = null) {
   fake.state.groups.push({
     id,
     name,
+    sharedCurrency: 'HKD',
     archivedAt: null,
     deletedAt,
     members: [{ userId: 'u1', user: { name: 'Alice' } }],
@@ -63,6 +64,7 @@ function seedGroup(id: string, name: string, deletedAt: Date | null = null) {
         amount: dec('100'),
         currency: 'HKD',
         rate: null,
+        rateToCurrency: null,
         paidById: 'u1',
         createdAt: date,
         splits: [
@@ -104,6 +106,7 @@ describe('loadGroupLedgersForUser', () => {
 
     const trip = ledgers[0];
     expect(trip.name).toBe('Trip');
+    expect(trip.sharedCurrency).toBe('HKD');
     expect(trip.names.get('u2')).toBe('Bob');
     expect(trip.ledger.plan).toEqual([
       {
@@ -115,7 +118,9 @@ describe('loadGroupLedgersForUser', () => {
         amountCents: 50_00,
       },
     ]);
-    expect(trip.expenses).toEqual([{ amount: dec('100'), currency: 'HKD', rate: null }]);
+    expect(trip.expenses).toEqual([
+      { amount: dec('100'), currency: 'HKD', rate: null, rateToCurrency: null },
+    ]);
     expect(trip.payments).toEqual([
       {
         id: 'g1-payment',
@@ -133,6 +138,7 @@ describe('loadGroupLedgersForUser', () => {
     fake.state.groups.push({
       id: 'g1',
       name: 'Trip',
+      sharedCurrency: 'USD',
       archivedAt: null,
       deletedAt: null,
       members: [
@@ -145,6 +151,7 @@ describe('loadGroupLedgersForUser', () => {
 
     const [ledger] = await loadGroupLedgersForUser('u1');
 
+    expect(ledger.sharedCurrency).toBe('USD');
     expect(ledger.ledger.plan).toEqual([]);
     expect(fake.state.userQueries).toBe(0);
   });

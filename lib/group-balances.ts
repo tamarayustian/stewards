@@ -7,6 +7,7 @@ export type GroupExpenseRow = {
   amount: Prisma.Decimal;
   currency: string;
   rate: string | null;
+  rateToCurrency?: string | null;
 };
 
 export type GroupBalances = {

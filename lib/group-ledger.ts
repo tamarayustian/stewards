@@ -20,6 +20,8 @@ export type GroupLedgerExpense = {
   createdAt: Date;
   /** Exchange-rate snapshot for viewer-currency display; null for same-currency or legacy rows. */
   rate?: Prisma.Decimal | string | null;
+  /** Currency `rate` converts to; null for same-currency or legacy rows. */
+  rateToCurrency?: string | null;
   splits: readonly {
     userId: string;
     amount: Prisma.Decimal | string;

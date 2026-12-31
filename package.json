@@ -15,6 +15,7 @@
     "db:backfill-expense-dates": "tsx scripts/backfill-expense-dates.ts",
     "db:resplit-equal-splits": "tsx scripts/resplit-equal-splits.ts",
     "db:backfill-group-owners": "tsx scripts/backfill-group-owners.ts",
+    "db:backfill-group-currencies": "tsx scripts/backfill-group-currencies.ts",
     "lint": "eslint",
     "test": "vitest run",
     "format": "prettier --write .",
