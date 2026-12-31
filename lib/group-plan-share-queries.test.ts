@@ -158,6 +158,7 @@ describe('listActiveGroupPlanShares', () => {
         revokedAt: null,
         expiresAt: future,
         createdAt: older,
+        snapshot,
       },
       {
         id: 'newer',
@@ -167,6 +168,7 @@ describe('listActiveGroupPlanShares', () => {
         revokedAt: null,
         expiresAt: future,
         createdAt: newer,
+        snapshot,
       },
       {
         id: 'revoked',
@@ -176,6 +178,7 @@ describe('listActiveGroupPlanShares', () => {
         revokedAt: past,
         expiresAt: future,
         createdAt: newer,
+        snapshot,
       },
       {
         id: 'expired',
@@ -185,6 +188,7 @@ describe('listActiveGroupPlanShares', () => {
         revokedAt: null,
         expiresAt: NOW,
         createdAt: newer,
+        snapshot,
       },
       {
         id: 'other-user',
@@ -194,6 +198,7 @@ describe('listActiveGroupPlanShares', () => {
         revokedAt: null,
         expiresAt: future,
         createdAt: newer,
+        snapshot,
       },
       {
         id: 'other-group',
@@ -203,6 +208,17 @@ describe('listActiveGroupPlanShares', () => {
         revokedAt: null,
         expiresAt: future,
         createdAt: newer,
+        snapshot,
+      },
+      {
+        id: 'invalid-snapshot',
+        token: 't-bad',
+        groupId: 'g1',
+        createdById: 'u1',
+        revokedAt: null,
+        expiresAt: future,
+        createdAt: newer,
+        snapshot: { ...snapshot, version: 99 },
       },
     );
 
@@ -214,6 +230,7 @@ describe('listActiveGroupPlanShares', () => {
       token: 't-new',
       createdAt: newer,
       expiresAt: future,
+      snapshot,
     });
     expect(fake.state.lastWhere).toEqual({
       groupId: 'g1',

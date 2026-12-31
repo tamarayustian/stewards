@@ -1,7 +1,26 @@
+import type { ReactNode } from 'react';
+
 import { MarkGroupTransferButton } from '@/components/group-transfer-button';
 import { Money } from '@/components/money';
 import { SectionLine } from '@/components/section-line';
+import { convertCents, type GroupCurrencyRate } from '@/lib/group-currency';
 import type { GroupSettlementPlanRow } from '@/lib/group-settlement-plan';
+
+function convertedCents(
+  amountCents: number,
+  currency: string,
+  sharedCurrency: string,
+  rates: Record<string, GroupCurrencyRate | null>,
+): number | null {
+  if (currency === sharedCurrency) return null;
+  const entry = rates[currency];
+  if (!entry || entry.toCurrency !== sharedCurrency) return null;
+  try {
+    return convertCents(amountCents, entry.rate);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Simplified group plan: fewer transfers, same total balances. Only the viewer's
@@ -11,21 +30,38 @@ export function GroupSettlementPlan({
   rows,
   groupId,
   viewerId,
+  sharedCurrency,
+  rates,
+  shareAction,
 }: {
   rows: GroupSettlementPlanRow[];
   groupId: string;
   viewerId: string;
+  sharedCurrency: string;
+  rates: Record<string, GroupCurrencyRate | null>;
+  shareAction?: ReactNode;
 }) {
+  const hasMissingConversion = rows.some(
+    (row) =>
+      row.currency !== sharedCurrency &&
+      convertedCents(row.amountCents, row.currency, sharedCurrency, rates) === null,
+  );
+  const hasConvertedRow = rows.some(
+    (row) => convertedCents(row.amountCents, row.currency, sharedCurrency, rates) !== null,
+  );
+
   return (
     <SectionLine
       title="Settlement plan"
       meta={rows.length > 0 ? `${rows.length} transfer${rows.length === 1 ? '' : 's'}` : 'Square'}
+      action={shareAction}
     >
       {rows.length > 0 ? (
         <div className="border-t border-line">
           {rows.map((row) => {
             const isDebtor = row.debtorId === viewerId;
             const isCreditor = row.creditorId === viewerId;
+            const converted = convertedCents(row.amountCents, row.currency, sharedCurrency, rates);
             return (
               <div
                 key={`${row.debtorId}-${row.creditorId}-${row.currency}`}
@@ -44,6 +80,11 @@ export function GroupSettlementPlan({
                     <span className="ml-1.5 font-mono text-[9px] tracking-[0.08em] text-ink-muted uppercase">
                       {row.currency}
                     </span>
+                    {converted !== null ? (
+                      <span className="block text-[10.5px] text-ink-muted">
+                        ≈ <Money amount={converted / 100} currency={sharedCurrency} />
+                      </span>
+                    ) : null}
                   </p>
                   {isDebtor && (
                     <MarkGroupTransferButton
@@ -82,6 +123,16 @@ export function GroupSettlementPlan({
         Simplified plan: fewer transfers, same total balances. Original expense shares stay as
         recorded.
       </p>
+      {hasConvertedRow ? (
+        <p className="mt-1 text-[10.5px] leading-relaxed text-ink-muted">
+          Approximate equivalents in {sharedCurrency} use rates saved for this group.
+        </p>
+      ) : null}
+      {hasMissingConversion ? (
+        <p className="mt-1 text-[10.5px] leading-relaxed text-ink-muted">
+          Some rows show native amounts only — no conversion rate into {sharedCurrency} was saved.
+        </p>
+      ) : null}
     </SectionLine>
   );
 }

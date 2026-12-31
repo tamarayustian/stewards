@@ -253,6 +253,13 @@ export function buildGroupPlanShareSnapshot(
   };
 }
 
+export function formatShareDateTime(input: Date | string): string {
+  const date = typeof input === 'string' ? new Date(input) : input;
+  const hours = String(date.getUTCHours()).padStart(2, '0');
+  const minutes = String(date.getUTCMinutes()).padStart(2, '0');
+  return `${formatDay(date)} ${hours}:${minutes} UTC`;
+}
+
 function money(cents: number, currency: string): string {
   return formatMoney(cents / 100, currency);
 }

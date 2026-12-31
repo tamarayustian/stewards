@@ -53,7 +53,7 @@ export default async function GroupsPage() {
           title="The people on the tab."
           sub="Groups and people you split expenses with."
           meta={`${currency} · base`}
-          actions={<GroupForm />}
+          actions={<GroupForm defaultCurrency={currency} />}
         />
 
         <FirstRun
@@ -93,7 +93,7 @@ export default async function GroupsPage() {
         title="The people on the tab."
         sub="Groups and people you split expenses with."
         meta={`${currency} · base`}
-        actions={<GroupForm />}
+        actions={<GroupForm defaultCurrency={currency} />}
       />
 
       <BalanceStrip

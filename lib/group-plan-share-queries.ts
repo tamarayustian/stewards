@@ -8,6 +8,7 @@ export type ActiveGroupPlanShare = {
   token: string;
   createdAt: Date;
   expiresAt: Date;
+  snapshot: GroupPlanShareSnapshot;
 };
 
 export function createShareToken(): string {
@@ -132,14 +133,27 @@ export async function listActiveGroupPlanShares(
   userId: string,
   now: Date = new Date(),
 ): Promise<ActiveGroupPlanShare[]> {
-  return db.groupPlanShare.findMany({
+  const rows = await db.groupPlanShare.findMany({
     where: {
       groupId,
       createdById: userId,
       revokedAt: null,
       expiresAt: { gt: now },
     },
-    select: { id: true, token: true, createdAt: true, expiresAt: true },
+    select: { id: true, token: true, createdAt: true, expiresAt: true, snapshot: true },
     orderBy: { createdAt: 'desc' },
   });
+  const links: ActiveGroupPlanShare[] = [];
+  for (const row of rows) {
+    const snapshot = parseGroupPlanShareSnapshot(row.snapshot);
+    if (!snapshot) continue;
+    links.push({
+      id: row.id,
+      token: row.token,
+      createdAt: row.createdAt,
+      expiresAt: row.expiresAt,
+      snapshot,
+    });
+  }
+  return links;
 }

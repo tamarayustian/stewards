@@ -10,6 +10,8 @@ import { FirstRun } from '@/components/first-run';
 import { GroupArchiveForm, GroupSettings } from '@/components/group-settings';
 import { GroupPayments } from '@/components/group-payments';
 import { GroupSettlementPlan } from '@/components/group-settlement-plan';
+import { GroupSharePlan } from '@/components/group-share-plan';
+import { GroupSharedLinks } from '@/components/group-shared-links';
 import { MarkGroupTransferButton } from '@/components/group-transfer-button';
 import { InviteMemberForm } from '@/components/invite-member-form';
 import { MarkRemindersReadButton } from '@/components/mark-reminders-read-button';
@@ -94,6 +96,7 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
                       groupId={group.id}
                       name={group.name}
                       archived={isArchived}
+                      sharedCurrency={group.sharedCurrency}
                       transferTargets={group.transferTargets}
                     />
                   )}
@@ -164,22 +167,30 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
           items={[
             {
               label: 'Group total',
-              value: <Money amount={balances.total} currency={group.viewerCurrency} />,
+              value: <Money amount={balances.total} currency={group.sharedCurrency} />,
               detail: 'Every active expense',
             },
             {
               label: 'Owed to you',
-              value: <Money amount={balances.owedToViewer} currency={group.viewerCurrency} />,
+              value: <Money amount={balances.owedToViewer} currency={group.sharedCurrency} />,
               detail: 'From the simplified plan',
             },
             {
               label: 'You owe',
-              value: <Money amount={balances.viewerOwes} currency={group.viewerCurrency} />,
+              value: <Money amount={balances.viewerOwes} currency={group.sharedCurrency} />,
               detail: 'From the simplified plan',
               tone: 'hot',
             },
           ]}
         />
+
+        {balances.unconvertedCurrencies.length > 0 ? (
+          <p className="mt-2 text-[10.5px] leading-relaxed text-ink-muted">
+            Group totals and member nets omit {balances.unconvertedCurrencies.join(', ')} — no
+            conversion rate into {group.sharedCurrency} was saved. Native settlement plan rows still
+            show every currency.
+          </p>
+        ) : null}
 
         <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_300px]">
           <div className="space-y-10">
@@ -225,7 +236,7 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
                     >
                       {net?.gt(0) ? '+' : net?.lt(0) ? '−' : null}
                       {net && !net.isZero() ? (
-                        <Money amount={net.abs()} currency={group.viewerCurrency} />
+                        <Money amount={net.abs()} currency={group.sharedCurrency} />
                       ) : (
                         '—'
                       )}
@@ -284,7 +295,20 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
           </div>
 
           <aside className="flex flex-col gap-8">
-            <GroupSettlementPlan rows={group.plan} groupId={group.id} viewerId={user.id} />
+            <GroupSettlementPlan
+              rows={group.plan}
+              groupId={group.id}
+              viewerId={user.id}
+              sharedCurrency={group.sharedCurrency}
+              rates={group.rates}
+              shareAction={
+                group.expenseCount > 0 ? <GroupSharePlan groupId={group.id} /> : undefined
+              }
+            />
+
+            {group.sharedPlanLinks.length > 0 ? (
+              <GroupSharedLinks groupId={group.id} links={group.sharedPlanLinks} />
+            ) : null}
 
             <GroupPayments payments={group.payments} names={memberNames} viewerId={user.id} />
 
@@ -300,8 +324,8 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
                   <dd className="num text-[13px]">{group.openTransferCount}</dd>
                 </div>
                 <div className="flex items-baseline justify-between py-2">
-                  <dt className="text-[11px] text-ink-muted">Currency</dt>
-                  <dd className="num text-[13px]">{group.viewerCurrency}</dd>
+                  <dt className="text-[11px] text-ink-muted">Shared currency</dt>
+                  <dd className="num text-[13px]">{group.sharedCurrency}</dd>
                 </div>
               </dl>
             </section>

@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useActionState } from 'react';
 
 import { createGroup } from '@/app/(app)/actions';
+import { CurrencySelect } from '@/components/currency-select';
 import { FormError } from '@/components/form-message';
 import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
@@ -19,7 +20,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
-export function GroupForm() {
+export function GroupForm({ defaultCurrency }: { defaultCurrency?: string }) {
   const router = useRouter();
   const { toast } = useToast();
   const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
@@ -56,6 +57,18 @@ export function GroupForm() {
           <div className="space-y-2">
             <Label htmlFor="group-description">Description (optional)</Label>
             <Input id="group-description" name="description" placeholder="e.g. Flat 4B bills" />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="group-currency">Shared currency</Label>
+            <CurrencySelect
+              id="group-currency"
+              name="sharedCurrency"
+              defaultValue={defaultCurrency ?? 'HKD'}
+              disabled={pending}
+            />
+            <p className="text-[11px] leading-relaxed text-ink-muted">
+              Used for group totals, settlement plan and shared snapshots.
+            </p>
           </div>
           <FormError message={state && 'error' in state ? state.error : undefined} />
           <div className="flex justify-end gap-2 pt-1">

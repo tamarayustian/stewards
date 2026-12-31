@@ -650,6 +650,19 @@ describe('getGroup', () => {
     });
     const future = new Date(Date.now() + 60 * 60 * 1000);
     const past = new Date(Date.now() - 60 * 60 * 1000);
+    const shareSnapshot = {
+      version: 1 as const,
+      groupName: 'Trip',
+      sharedCurrency: 'USD',
+      sharedAt: new Date().toISOString(),
+      expiresAt: future.toISOString(),
+      members: [{ name: 'Me' }],
+      expenses: [],
+      plan: [],
+      rates: { USD: { rate: '1', toCurrency: 'USD' } },
+      receiverTotals: [],
+      receiverConvertedTotals: [],
+    };
     const share = (overrides: Record<string, unknown>) => ({
       id: 'share',
       token: 'token',
@@ -658,6 +671,7 @@ describe('getGroup', () => {
       revokedAt: null,
       createdAt: new Date(),
       expiresAt: future,
+      snapshot: shareSnapshot,
       ...overrides,
     });
     fake.state.planShares.push(
@@ -684,6 +698,7 @@ describe('getGroup', () => {
     expect(group!.balances.viewerOwes.toFixed(2)).toBe('50.00');
     expect(group!.balances.owedToViewer.toFixed(2)).toBe('6.50');
     expect(group!.sharedPlanLinks.map((link) => link.token)).toEqual(['active-token']);
+    expect(group!.sharedPlanLinks[0].snapshot).toEqual(shareSnapshot);
   });
 });
 

@@ -7,7 +7,9 @@ import {
   renameGroup,
   transferGroupOwnership,
   unarchiveGroup,
+  updateGroupSharedCurrency,
 } from '@/app/(app)/actions';
+import { CurrencySelect } from '@/components/currency-select';
 import { FormError } from '@/components/form-message';
 import { useToast } from '@/components/toast';
 import { Button } from '@/components/ui/button';
@@ -104,6 +106,54 @@ function RenameForm({
   );
 }
 
+function SharedCurrencyForm({
+  groupId,
+  currency,
+  disabled,
+}: {
+  groupId: string;
+  currency: string;
+  disabled: boolean;
+}) {
+  const { toast } = useToast();
+  const [state, action, pending] = useActionState(async (prev: unknown, formData: FormData) => {
+    const result = await updateGroupSharedCurrency(prev, formData);
+    if (result && !('error' in result)) {
+      toast({ title: 'Shared currency updated', variant: 'success' });
+    }
+    return result;
+  }, undefined);
+  const saved = state !== undefined && !state.error;
+
+  return (
+    <form action={action} className="space-y-3">
+      <input type="hidden" name="groupId" value={groupId} />
+      <div className="space-y-2">
+        <Label htmlFor="group-settings-currency">Shared currency</Label>
+        <CurrencySelect
+          id="group-settings-currency"
+          name="currency"
+          defaultValue={currency}
+          disabled={disabled || pending}
+          required
+        />
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" size="sm" disabled={disabled || pending}>
+          {pending ? 'Saving…' : 'Save currency'}
+        </Button>
+        {saved ? <span className="text-[11px] text-sage">Currency saved.</span> : null}
+      </div>
+      {disabled ? (
+        <p className="text-[11px] text-ink-muted">
+          Unarchive this group to change its shared currency.
+        </p>
+      ) : null}
+      <FormError message={state?.error} />
+    </form>
+  );
+}
+
 function TransferOwnershipForm({
   groupId,
   targets,
@@ -156,11 +206,13 @@ export function GroupSettings({
   groupId,
   name,
   archived,
+  sharedCurrency,
   transferTargets,
 }: {
   groupId: string;
   name: string;
   archived: boolean;
+  sharedCurrency: string;
   transferTargets: { id: string; name: string }[];
 }) {
   return (
@@ -176,12 +228,20 @@ export function GroupSettings({
         <DialogHeader>
           <DialogTitle>Group settings</DialogTitle>
           <DialogDescription>
-            Rename the tab, hand ownership to another member, or archive it when the group stops
-            splitting.
+            Rename the tab, set its shared currency, hand ownership to another member, or archive it
+            when the group stops splitting.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-6">
           <RenameForm groupId={groupId} name={name} disabled={archived} />
+          <div className="border-t border-line pt-5">
+            <h3 className="eyebrow text-cobalt">Shared currency</h3>
+            <p className="mt-2 mb-3 text-[12px] leading-relaxed text-body">
+              Used for group totals, settlement plan and shared snapshots. Native expense amounts
+              stay as recorded.
+            </p>
+            <SharedCurrencyForm groupId={groupId} currency={sharedCurrency} disabled={archived} />
+          </div>
           <div className="border-t border-line pt-5">
             <h3 className="eyebrow text-cobalt">Ownership</h3>
             <p className="mt-2 mb-3 text-[12px] leading-relaxed text-body">

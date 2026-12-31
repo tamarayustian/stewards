@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildGroupPlanShareMessage,
   buildGroupPlanShareSnapshot,
+  formatShareDateTime,
   type GroupPlanShareExpense,
   type GroupPlanShareRow,
   type GroupPlanShareSnapshotInput,
@@ -503,6 +504,10 @@ describe('buildGroupPlanShareMessage', () => {
     );
     expect(message).not.toContain('To receive:');
     expect(snapshot.expenses).toHaveLength(1);
+  });
+
+  it('formats share expiry date and time in UTC', () => {
+    expect(formatShareDateTime('2026-12-31T09:05:00.000Z')).toBe('31 Dec 09:05 UTC');
   });
 
   it('contains no user IDs, emails, or phone numbers', () => {
