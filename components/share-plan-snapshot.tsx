@@ -1,6 +1,8 @@
+import { CostShareValue } from '@/components/cost-share-value';
 import { Money } from '@/components/money';
 import { SectionLine } from '@/components/section-line';
 import { formatExpenseDate } from '@/lib/expense-date';
+import { computeSnapshotMemberCostShares } from '@/lib/group-cost-share';
 import { formatShareDateTime, type GroupPlanShareSnapshot } from '@/lib/group-plan-share';
 
 function isNativeSnapshot(snapshot: GroupPlanShareSnapshot): boolean {
@@ -28,6 +30,7 @@ export function SharePlanSnapshot({ snapshot }: { snapshot: GroupPlanShareSnapsh
   const viewLabel = snapshotViewLabel(snapshot);
   const missing = missingConversionCurrencies(snapshot);
   const receiverNames = [...new Set(snapshot.receiverTotals.map((total) => total.name))];
+  const costShares = computeSnapshotMemberCostShares(snapshot);
 
   return (
     <article className="space-y-10 text-ink">
@@ -159,6 +162,31 @@ export function SharePlanSnapshot({ snapshot }: { snapshot: GroupPlanShareSnapsh
           </ul>
         </SectionLine>
       ) : null}
+
+      <SectionLine
+        title={`Cost share as of ${formatExpenseDate(new Date(snapshot.sharedAt))}`}
+        meta={`Shared currency: ${snapshot.sharedCurrency}`}
+      >
+        <ul className="border-t border-line">
+          {snapshot.members.map((member) => (
+            <li
+              key={member.name}
+              className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-line py-2.5 text-[12.5px]"
+            >
+              <span className="font-medium">{member.name}</span>
+              <CostShareValue
+                share={costShares.get(member.name)}
+                sharedCurrency={snapshot.sharedCurrency}
+                className="text-right"
+              />
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 text-[10.5px] leading-relaxed text-ink-muted">
+          Each person&apos;s recorded share of the group&apos;s expenses, including the payer&apos;s
+          own share.
+        </p>
+      </SectionLine>
 
       <SectionLine
         title="Expenses"

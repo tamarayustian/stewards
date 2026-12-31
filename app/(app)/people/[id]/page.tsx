@@ -5,6 +5,7 @@ import { cancelInvite } from '@/app/(app)/actions';
 import { ActivityFeed } from '@/components/activity-feed';
 import { BalanceStrip } from '@/components/balance-strip';
 import { ConfirmAction } from '@/components/confirm-action';
+import { CostShareValue } from '@/components/cost-share-value';
 import { CounterpartyActions } from '@/components/counterparty-actions';
 import { FirstRun } from '@/components/first-run';
 import { GroupArchiveForm, GroupSettings } from '@/components/group-settings';
@@ -204,6 +205,16 @@ export default async function PersonDetailPage({
               detail: 'From the simplified plan',
               tone: 'hot',
             },
+            {
+              label: 'Your cost share',
+              value: (
+                <CostShareValue
+                  share={group.memberCostShares.get(user.id)}
+                  sharedCurrency={group.sharedCurrency}
+                />
+              ),
+              detail: 'Your split of active expenses',
+            },
           ]}
         />
 
@@ -229,17 +240,19 @@ export default async function PersonDetailPage({
           <div className="space-y-10">
             <section>
               <SectionLine title="Members" meta={`${group.members.length} on the tab`} />
-              <div className="hidden grid-cols-[minmax(0,1fr)_100px_140px] gap-3 border-b border-line py-2 sm:grid">
+              <div className="hidden grid-cols-[minmax(0,1fr)_100px_140px_140px] gap-3 border-b border-line py-2 sm:grid">
                 <span className="eyebrow">Person</span>
                 <span className="eyebrow">Role</span>
+                <span className="eyebrow text-right">Cost share</span>
                 <span className="eyebrow text-right">Net position</span>
               </div>
               {group.members.map((member) => {
                 const net = balances.memberNets.get(member.id);
+                const costShare = group.memberCostShares.get(member.id);
                 return (
                   <div
                     key={member.id}
-                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-line py-2.5 sm:grid-cols-[minmax(0,1fr)_100px_140px]"
+                    className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 border-b border-line py-2.5 sm:grid-cols-[minmax(0,1fr)_100px_140px_140px]"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
                       <PersonAvatar name={member.name} size="xs" />
@@ -261,6 +274,9 @@ export default async function PersonDetailPage({
                       {member.id === user.id ? (
                         <span className="text-[10px] text-ink-muted">You</span>
                       ) : null}
+                    </span>
+                    <span className="text-right text-[13px] text-ink">
+                      <CostShareValue share={costShare} sharedCurrency={group.sharedCurrency} />
                     </span>
                     <span
                       className={`text-right text-[13px] ${
