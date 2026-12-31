@@ -1,4 +1,17 @@
-import { type Currency } from '@/lib/currencies';
+import { type Currency, validateCurrency } from '@/lib/currencies';
+
+/**
+ * Currency a new/edit expense rate converts into: the selected group's shared
+ * currency for group expenses, otherwise the viewer's home currency.
+ */
+export function expenseRateTargetCurrency(
+  mode: 'group' | 'direct',
+  groupSharedCurrency: string | null | undefined,
+  homeCurrency: Currency,
+): Currency {
+  if (mode !== 'group') return homeCurrency;
+  return validateCurrency(groupSharedCurrency ?? '') ?? homeCurrency;
+}
 
 export async function fetchExchangeRate(
   from: Currency,

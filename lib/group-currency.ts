@@ -76,3 +76,23 @@ export function convertCents(amountCents: number, rate: string): number {
     .toDecimalPlaces(0, PrismaValue.Decimal.ROUND_HALF_UP)
     .toNumber();
 }
+
+/**
+ * Convert minor units from `currency` into `targetCurrency` using a resolved
+ * rate entry. Same-currency is exact; missing, invalid or wrong-target entries
+ * return null instead of fabricating a rate.
+ */
+export function convertCentsToTarget(
+  amountCents: number,
+  currency: string,
+  targetCurrency: string,
+  entry: GroupCurrencyRate | null | undefined,
+): number | null {
+  if (currency === targetCurrency) return amountCents;
+  if (!entry || entry.toCurrency !== targetCurrency) return null;
+  try {
+    return convertCents(amountCents, entry.rate);
+  } catch {
+    return null;
+  }
+}

@@ -13,13 +13,12 @@ function expense(
   paidById: string,
   currency: string,
   splits: [userId: string, amount: string][],
-  options: { date?: Date; rate?: string | null } = {},
+  options: { date?: Date } = {},
 ): GroupLedgerExpense {
   return {
     paidById,
     currency,
     createdAt: options.date ?? day(1),
-    rate: options.rate ?? null,
     splits: splits.map(([userId, amount]) => ({ userId, amount })),
   };
 }
@@ -189,7 +188,6 @@ describe('buildGroupLedger', () => {
 
     expect(square.positions.size).toBe(0);
     expect(square.plan).toEqual([]);
-    expect(square.rates.get('HKD')).toBeNull();
   });
 
   it('turns an overpayment into a reversed plan row', () => {
@@ -407,66 +405,6 @@ describe('buildGroupLedger', () => {
     expect(ledger.plan.map((row) => [row.debtorId, row.amountCents])).toEqual([
       ['bea', 10],
       ['cy', 20],
-    ]);
-  });
-
-  it('picks the latest non-null expense rate per currency', () => {
-    const ledger = buildGroupLedger({
-      expenses: [
-        expense(
-          'alex',
-          'HKD',
-          [
-            ['alex', '0'],
-            ['bea', '10'],
-          ],
-          { date: day(1), rate: null },
-        ),
-        expense(
-          'alex',
-          'HKD',
-          [
-            ['alex', '0'],
-            ['bea', '10'],
-          ],
-          { date: day(2), rate: '7.80' },
-        ),
-        expense(
-          'alex',
-          'HKD',
-          [
-            ['alex', '0'],
-            ['bea', '10'],
-          ],
-          { date: day(3), rate: '7.85' },
-        ),
-        expense(
-          'alex',
-          'HKD',
-          [
-            ['alex', '0'],
-            ['bea', '10'],
-          ],
-          { date: day(4), rate: null },
-        ),
-        expense(
-          'alex',
-          'USD',
-          [
-            ['alex', '0'],
-            ['bea', '10'],
-          ],
-          { date: day(5), rate: null },
-        ),
-      ],
-      payments: [payment('bea', 'alex', 'JPY', '10')],
-      names,
-    });
-
-    expect([...ledger.rates]).toEqual([
-      ['HKD', '7.85'],
-      ['JPY', null],
-      ['USD', null],
     ]);
   });
 });

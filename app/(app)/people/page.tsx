@@ -112,6 +112,12 @@ export default async function GroupsPage() {
           },
         ]}
       />
+      {balances.unconvertedCurrencies.length > 0 && (
+        <p className="mt-2 text-[10.5px] text-ink-muted">
+          Balances in {balances.unconvertedCurrencies.join(', ')} could not be converted to{' '}
+          {currency} and are excluded from these totals.
+        </p>
+      )}
 
       <div className="mt-8 grid gap-8 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0">
@@ -225,6 +231,8 @@ export default async function GroupsPage() {
                 {contacts.map((contact) => {
                   const pair = pairById.get(contact.id);
                   const balance = pair && !pair.net.isZero() ? pair.net : null;
+                  const conversionUnavailable = pair?.conversionUnavailable ?? false;
+                  const hasBalance = Boolean(balance) || conversionUnavailable;
                   const contactCredits = credits[contact.id] ?? [];
 
                   return (
@@ -246,7 +254,9 @@ export default async function GroupsPage() {
                         {contact.isRegistered ? 'Registered' : 'Contact'}
                       </span>
                       <div className="col-start-1 row-start-2 min-w-0 sm:col-start-auto sm:row-start-auto sm:text-right">
-                        {balance ? (
+                        {conversionUnavailable ? (
+                          <p className="text-[10.5px] text-ink-muted">Rate unavailable</p>
+                        ) : balance ? (
                           <p className="text-[13px]">
                             <span className="mr-1.5 text-[10px] tracking-[0.08em] text-ink-muted uppercase">
                               {balance.gt(0) ? 'Owes you' : 'You owe'}
@@ -262,7 +272,7 @@ export default async function GroupsPage() {
                         )}
                       </div>
                       <div className="col-start-2 row-start-1 flex shrink-0 items-center gap-3 sm:col-start-auto sm:row-start-auto">
-                        {(balance || contactCredits.length > 0) && (
+                        {(hasBalance || contactCredits.length > 0) && (
                           <Link
                             href={`/people/${contact.id}`}
                             aria-label={`Open ${contact.name}'s balance`}

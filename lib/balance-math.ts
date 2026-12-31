@@ -29,8 +29,8 @@ export interface ShareRow {
   currency: string;
   /** What is still owed on this share (`amount - settledAmount`), not the original split. */
   splitAmount: Prisma.Decimal;
-  /** `splitAmount` in the viewer's home currency. */
-  convertedAmount: Prisma.Decimal;
+  /** `splitAmount` in the viewer's home currency, or null when no rate resolves. */
+  convertedAmount: Prisma.Decimal | null;
   party: Counterparty;
   /** Set for a simplified group transfer; direct expense rows leave it unset. */
   groupId?: string | null;
@@ -44,6 +44,8 @@ export interface PairSummary {
   net: Prisma.Decimal;
   unsettledCount: number;
   iOweCount: number;
+  /** True when at least one open row has no usable rate and is excluded from the totals. */
+  conversionUnavailable: boolean;
 }
 
 export interface PairItem {
@@ -58,7 +60,8 @@ export interface PairItem {
   myShare: number;
   /** The counterparty's outstanding share; plain `number` for the same reason. */
   theirShare: number;
-  convertedAmount: number;
+  /** Viewer-currency equivalent, or null when no rate resolves. */
+  convertedAmount: number | null;
   direction: Direction;
   /** Set on simplified group transfer rows (not per-expense pair debt). */
   groupId?: string | null;
@@ -72,8 +75,8 @@ export type PairGroupBalance = {
   direction: Direction;
   /** Native amount outstanding on the simplified transfer. */
   amount: number;
-  /** `amount` in the viewer's home currency. */
-  convertedAmount: number;
+  /** `amount` in the viewer's home currency, or null when no rate resolves. */
+  convertedAmount: number | null;
 };
 
 export interface PairDetail {
@@ -84,6 +87,8 @@ export interface PairDetail {
   amountOwedToMe: Prisma.Decimal;
   amountIOwe: Prisma.Decimal;
   net: Prisma.Decimal;
+  /** True when a row could not be converted and is excluded from the totals. */
+  conversionUnavailable: boolean;
 }
 
 export function computePairSummaries(owedToMe: ShareRow[], iOwe: ShareRow[]): PairSummary[] {
@@ -99,6 +104,7 @@ export function computePairSummaries(owedToMe: ShareRow[], iOwe: ShareRow[]): Pa
         net: new PrismaValue.Decimal(0),
         unsettledCount: 0,
         iOweCount: 0,
+        conversionUnavailable: false,
       };
       byParty.set(party.id, entry);
     }
@@ -107,12 +113,14 @@ export function computePairSummaries(owedToMe: ShareRow[], iOwe: ShareRow[]): Pa
 
   for (const row of owedToMe) {
     const entry = upsert(row.party);
-    entry.amountOwedToMe = entry.amountOwedToMe.plus(row.convertedAmount);
+    if (row.convertedAmount === null) entry.conversionUnavailable = true;
+    else entry.amountOwedToMe = entry.amountOwedToMe.plus(row.convertedAmount);
     entry.unsettledCount += 1;
   }
   for (const row of iOwe) {
     const entry = upsert(row.party);
-    entry.amountIOwe = entry.amountIOwe.plus(row.convertedAmount);
+    if (row.convertedAmount === null) entry.conversionUnavailable = true;
+    else entry.amountIOwe = entry.amountIOwe.plus(row.convertedAmount);
     entry.iOweCount += 1;
   }
 
@@ -138,7 +146,7 @@ export function buildPairDetail(
       currency: row.currency,
       myShare: 0,
       theirShare: Number(row.splitAmount),
-      convertedAmount: Number(row.convertedAmount),
+      convertedAmount: row.convertedAmount === null ? null : Number(row.convertedAmount),
       direction: 'theyOweMe' as const,
       ...(row.groupId ? { groupId: row.groupId, groupName: row.groupName ?? null } : {}),
     })),
@@ -151,7 +159,7 @@ export function buildPairDetail(
       currency: row.currency,
       myShare: Number(row.splitAmount),
       theirShare: 0,
-      convertedAmount: Number(row.convertedAmount),
+      convertedAmount: row.convertedAmount === null ? null : Number(row.convertedAmount),
       direction: 'iOweThem' as const,
       ...(row.groupId ? { groupId: row.groupId, groupName: row.groupName ?? null } : {}),
     })),
@@ -167,7 +175,7 @@ export function buildPairDetail(
               currency: row.currency,
               direction: 'theyOweMe' as const,
               amount: Number(row.splitAmount),
-              convertedAmount: Number(row.convertedAmount),
+              convertedAmount: row.convertedAmount === null ? null : Number(row.convertedAmount),
             },
           ]
         : [],
@@ -181,7 +189,7 @@ export function buildPairDetail(
               currency: row.currency,
               direction: 'iOweThem' as const,
               amount: Number(row.splitAmount),
-              convertedAmount: Number(row.convertedAmount),
+              convertedAmount: row.convertedAmount === null ? null : Number(row.convertedAmount),
             },
           ]
         : [],
@@ -194,13 +202,14 @@ export function buildPairDetail(
   );
 
   const amountOwedToMe = owedToMe.reduce(
-    (sum, row) => sum.plus(row.convertedAmount),
+    (sum, row) => (row.convertedAmount === null ? sum : sum.plus(row.convertedAmount)),
     new PrismaValue.Decimal(0),
   );
   const amountIOwe = iOwe.reduce(
-    (sum, row) => sum.plus(row.convertedAmount),
+    (sum, row) => (row.convertedAmount === null ? sum : sum.plus(row.convertedAmount)),
     new PrismaValue.Decimal(0),
   );
+  const conversionUnavailable = [...owedToMe, ...iOwe].some((row) => row.convertedAmount === null);
 
   return {
     counterparty,
@@ -209,6 +218,7 @@ export function buildPairDetail(
     amountOwedToMe,
     amountIOwe,
     net: amountOwedToMe.minus(amountIOwe),
+    conversionUnavailable,
   };
 }
 
@@ -230,7 +240,8 @@ export function buildWhatsAppDraft(
   payment: PaymentDetails = NO_PAYMENT_DETAILS,
 ) {
   const owedToMe = items.filter((item) => item.direction === 'theyOweMe');
-  const total = owedToMe.reduce((sum, item) => sum + item.convertedAmount, 0);
+  const total = owedToMe.reduce((sum, item) => sum + (item.convertedAmount ?? 0), 0);
+  const hasUnavailable = owedToMe.some((item) => item.convertedAmount === null);
   const count = owedToMe.length;
   const hasGroupBalances = owedToMe.some((item) => Boolean(item.groupId));
   const lines = owedToMe.map((item) => {
@@ -238,7 +249,7 @@ export function buildWhatsAppDraft(
     const label = item.groupId
       ? (item.groupName ?? 'Group balance')
       : `${formatDay(item.date)} · ${item.note ?? 'Expense'}`;
-    if (item.currency === viewerCurrency) {
+    if (item.currency === viewerCurrency || item.convertedAmount === null) {
       return `${label} · ${original}`;
     }
     const rate = item.convertedAmount / item.theirShare;
@@ -252,8 +263,11 @@ export function buildWhatsAppDraft(
     : count === 1
       ? 'expense'
       : 'expenses';
+  const header = hasUnavailable
+    ? `Hi ${name}! Here's a quick recap of the ${hasGroupBalances ? 'expenses and group balances' : 'expenses'} we've split across ${count} ${itemWord} (some amounts need a conversion rate):`
+    : `Hi ${name}! Here's a quick recap of the ${hasGroupBalances ? 'expenses and group balances' : 'expenses'} we've split — ${formatMoney(total, viewerCurrency)} across ${count} ${itemWord}:`;
   return [
-    `Hi ${name}! Here's a quick recap of the ${hasGroupBalances ? 'expenses and group balances' : 'expenses'} we've split — ${formatMoney(total, viewerCurrency)} across ${count} ${itemWord}:`,
+    header,
     ...lines,
     '',
     // FPS and PayMe settle in HKD, so they only ride along when every debt is HKD.

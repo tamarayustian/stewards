@@ -31,8 +31,6 @@ function expense(input: {
       paidById: input.paidById,
       currency,
       createdAt,
-      rate,
-      rateToCurrency,
       splits: input.splits.map(([userId, amount]) => ({ userId, amount })),
     },
     row: { amount: d(input.amount), currency, rate, rateToCurrency, createdAt },

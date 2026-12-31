@@ -1,7 +1,7 @@
 import type { Prisma } from '@/lib/generated/prisma/client';
 
 import { formatDay } from '@/lib/balance-math';
-import { convertCents, type GroupCurrencyRate } from '@/lib/group-currency';
+import { convertCentsToTarget, type GroupCurrencyRate } from '@/lib/group-currency';
 import { formatMoney } from '@/lib/money';
 import { toCents } from '@/lib/settlements';
 
@@ -93,14 +93,7 @@ function sharedCurrencyCents(
   sharedCurrency: string,
   rates: ReadonlyMap<string, GroupCurrencyRate | null>,
 ): number | null {
-  if (currency === sharedCurrency) return amountCents;
-  const entry = rates.get(currency);
-  if (!entry || entry.toCurrency !== sharedCurrency) return null;
-  try {
-    return convertCents(amountCents, entry.rate);
-  } catch {
-    return null;
-  }
+  return convertCentsToTarget(amountCents, currency, sharedCurrency, rates.get(currency));
 }
 
 function buildLabels(input: GroupPlanShareSnapshotInput) {

@@ -116,17 +116,28 @@ export default async function ActivityPage({
   }
 
   const strip = (
-    <BalanceStrip
-      items={[
-        {
-          label: 'You owe',
-          value: <Money amount={balances.youOwe} currency={currency} />,
-          tone: 'hot',
-        },
-        { label: 'Owed to you', value: <Money amount={balances.youAreOwed} currency={currency} /> },
-        { label: 'Net', value: <Money amount={net} currency={currency} /> },
-      ]}
-    />
+    <>
+      <BalanceStrip
+        items={[
+          {
+            label: 'You owe',
+            value: <Money amount={balances.youOwe} currency={currency} />,
+            tone: 'hot',
+          },
+          {
+            label: 'Owed to you',
+            value: <Money amount={balances.youAreOwed} currency={currency} />,
+          },
+          { label: 'Net', value: <Money amount={net} currency={currency} /> },
+        ]}
+      />
+      {balances.unconvertedCurrencies.length > 0 && (
+        <p className="text-[10.5px] text-ink-muted">
+          Balances in {balances.unconvertedCurrencies.join(', ')} could not be converted to{' '}
+          {currency} and are excluded from these totals.
+        </p>
+      )}
+    </>
   );
 
   const lens = (

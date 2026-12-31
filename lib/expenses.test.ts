@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Prisma } from '@/lib/generated/prisma/client';
+import { fetchExchangeRateServer } from '@/lib/rates-server';
 import { activityRowActions } from './activity-actions';
 import { getActivity, getBalances, getGroup, listGroups } from './expenses';
+
+vi.mock('@/lib/rates-server', () => ({ fetchExchangeRateServer: vi.fn() }));
 
 /**
  * A stand-in for `@/lib/db`.
@@ -144,6 +147,7 @@ function seedExpense(input: {
   amount: string;
   currency?: string;
   rate?: string | null;
+  rateToCurrency?: string | null;
   splits: { userId: string; amount: string; settledAmount?: string }[];
 }) {
   const currency = input.currency ?? 'HKD';
@@ -158,6 +162,7 @@ function seedExpense(input: {
     amount: dec(input.amount),
     currency,
     rate: input.rate ?? null,
+    rateToCurrency: input.rateToCurrency ?? null,
     note: null as string | null,
     paidById: input.payerId,
     paidBy: { name: NAMES[input.payerId] ?? input.payerId },
@@ -179,6 +184,7 @@ function seedExpense(input: {
         amount: expense.amount,
         currency: expense.currency,
         rate: expense.rate,
+        rateToCurrency: expense.rateToCurrency,
         note: expense.note,
         paidById: expense.paidById,
         groupId: expense.groupId,
@@ -303,6 +309,7 @@ beforeEach(() => {
   fake.state.groupMembers.length = 0;
   fake.state.planShares.length = 0;
   fake.state.queries.length = 0;
+  vi.mocked(fetchExchangeRateServer).mockReset();
   seedUser(ME);
   seedUser(ALEX);
   seedUser(SAM);
@@ -318,6 +325,7 @@ describe('getBalances', () => {
       amount: '100.00',
       currency: 'USD',
       rate: '7.8',
+      rateToCurrency: 'HKD',
       splits: [
         { userId: ME, amount: '60.00', settledAmount: '20.00' },
         { userId: ALEX, amount: '40.00' },
@@ -331,6 +339,7 @@ describe('getBalances', () => {
       amount: '1000',
       currency: 'JPY',
       rate: '0.05',
+      rateToCurrency: 'HKD',
       splits: [
         { userId: ALEX, amount: '500' },
         { userId: ME, amount: '500' },
@@ -391,6 +400,7 @@ describe('getBalances', () => {
           amount: '100.00',
           currency: 'USD',
           rate: '7.8',
+          rateToCurrency: 'HKD',
           splits: [
             { userId: ME, amount: '25' },
             { userId: ALEX, amount: '25' },
@@ -408,6 +418,105 @@ describe('getBalances', () => {
     expect(balances.youAreOwed.toFixed(2)).toBe('0.00');
     expect(balances.unsettledCount).toBe(1);
     expect(balances.owedCount).toBe(0);
+  });
+
+  it('uses the fallback lookup when a direct stored rate targets another currency', async () => {
+    seedExpense({
+      id: 'me-owes-usd',
+      payerId: ALEX,
+      amount: '100.00',
+      currency: 'USD',
+      rate: '7.8',
+      rateToCurrency: 'EUR',
+      splits: [
+        { userId: ME, amount: '10.00' },
+        { userId: ALEX, amount: '90.00' },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ rate: 7.9 });
+
+    const balances = await getBalances(ME);
+
+    expect(fetchExchangeRateServer).toHaveBeenCalledWith('USD', 'HKD');
+    expect(balances.youOwe.toFixed(2)).toBe('79.00');
+    expect(balances.unconvertedCurrencies).toEqual([]);
+  });
+
+  it('never fakes 1:1 when a direct foreign rate cannot resolve', async () => {
+    seedExpense({
+      id: 'me-owes-usd',
+      payerId: ALEX,
+      amount: '100.00',
+      currency: 'USD',
+      splits: [
+        { userId: ME, amount: '10.00' },
+        { userId: ALEX, amount: '90.00' },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+
+    const balances = await getBalances(ME);
+
+    expect(balances.youOwe.toFixed(2)).toBe('0.00');
+    expect(balances.unsettledCount).toBe(1);
+    expect(balances.unconvertedCurrencies).toEqual(['USD']);
+  });
+
+  it('does not use a group-shared-currency rate as the viewer conversion rate', async () => {
+    seedUser(ME, 'USD');
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'USD',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'USD',
+          rate: '7.8',
+          rateToCurrency: 'USD',
+          splits: [
+            { userId: ME, amount: '50' },
+            { userId: ALEX, amount: '50' },
+          ],
+        },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ rate: 7.7 });
+
+    const balances = await getBalances(ME);
+
+    expect(fetchExchangeRateServer).toHaveBeenCalledWith('USD', 'HKD');
+    expect(balances.youOwe.toFixed(2)).toBe('385.00');
+    expect(balances.unconvertedCurrencies).toEqual([]);
+  });
+
+  it('omits a group plan row when its foreign rate is unavailable', async () => {
+    seedGroup({
+      id: 'trip',
+      name: 'Trip',
+      sharedCurrency: 'USD',
+      members: [{ userId: ME }, { userId: ALEX }],
+      expenses: [
+        {
+          payerId: ALEX,
+          amount: '100.00',
+          currency: 'EUR',
+          splits: [
+            { userId: ME, amount: '50' },
+            { userId: ALEX, amount: '50' },
+          ],
+        },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+
+    const balances = await getBalances(ME);
+
+    expect(balances.youOwe.toFixed(2)).toBe('0.00');
+    expect(balances.unsettledCount).toBe(1);
+    expect(balances.unconvertedCurrencies).toEqual(['EUR']);
   });
 
   it('counts group creditor plan rows as owed to the viewer across distinct debtors', async () => {

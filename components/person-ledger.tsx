@@ -206,6 +206,9 @@ export function PersonLedgerView({
         Balance is in {viewerCurrency}, newest first. Payments clear the oldest share first, so
         reading down walks the pair position back in time. Credit is money already sent that no open
         share needed.
+        {ledger.conversionUnavailable
+          ? ' Some amounts in other currencies could not be converted and are excluded from the running balance.'
+          : null}
       </p>
     </section>
   );

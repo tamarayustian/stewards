@@ -438,11 +438,15 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
 
     const firstShared = detail.ledger.firstDate;
     const lastActivity = detail.ledger.lastDate;
-    const position = detail.net.gt(0)
-      ? 'They owe you'
-      : detail.net.isZero()
-        ? 'All settled'
-        : 'You owe';
+    const conversionUnavailable =
+      detail.conversionUnavailable || detail.ledger.conversionUnavailable;
+    const position = conversionUnavailable
+      ? 'Rate unavailable'
+      : detail.net.gt(0)
+        ? 'They owe you'
+        : detail.net.isZero()
+          ? 'All settled'
+          : 'You owe';
 
     return (
       <div className="mx-auto w-full max-w-[1240px]">
@@ -496,7 +500,11 @@ export default async function PersonDetailPage({ params }: { params: Promise<{ i
             items={[
               {
                 label: position,
-                value: <Money amount={detail.net.abs()} currency={userCurrency} />,
+                value: conversionUnavailable ? (
+                  <span className="text-[13px] text-ink-muted">Rate unavailable</span>
+                ) : (
+                  <Money amount={detail.net.abs()} currency={userCurrency} />
+                ),
                 detail: `${detail.items.length} open ${detail.items.length === 1 ? 'item' : 'items'}`,
                 tone: detail.net.lt(0) ? 'hot' : 'default',
               },

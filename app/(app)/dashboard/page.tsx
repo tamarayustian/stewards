@@ -112,6 +112,12 @@ export default async function DashboardPage({
               },
             ]}
           />
+          {balances.unconvertedCurrencies.length > 0 && (
+            <p className="text-[10.5px] text-ink-muted">
+              Balances in {balances.unconvertedCurrencies.join(', ')} could not be converted to{' '}
+              {userCurrency} and are excluded from these totals.
+            </p>
+          )}
 
           <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_296px]">
             <div>

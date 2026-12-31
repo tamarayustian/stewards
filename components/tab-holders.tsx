@@ -29,6 +29,7 @@ export function TabHolders({
     name: pair.counterparty.name,
     theyOwe: pair.net.gt(0),
     amount: pair.net.abs(),
+    unavailable: pair.conversionUnavailable,
     credits: credits[pair.counterparty.id] ?? [],
   }));
 
@@ -59,15 +60,19 @@ export function TabHolders({
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[14px] font-medium text-ink">{row.name}</p>
                 <p className="text-[10.5px] text-ink-muted">
-                  {row.theyOwe ? 'owes you' : 'you owe'}
+                  {row.unavailable ? 'rate unavailable' : row.theyOwe ? 'owes you' : 'you owe'}
                 </p>
                 <PairCreditLines credits={row.credits} />
               </div>
-              <Money
-                amount={row.amount}
-                currency={currency}
-                className="shrink-0 text-[14px] text-ink"
-              />
+              {row.unavailable ? (
+                <span className="shrink-0 text-[11px] text-ink-muted">Rate unavailable</span>
+              ) : (
+                <Money
+                  amount={row.amount}
+                  currency={currency}
+                  className="shrink-0 text-[14px] text-ink"
+                />
+              )}
             </li>
           ))}
         </ul>
@@ -80,13 +85,21 @@ export function TabHolders({
             {rows.map((row) => (
               <li key={row.id} className="flex items-baseline justify-between gap-3">
                 <span className="min-w-0 truncate text-[13px] text-body">
-                  {row.theyOwe ? `${row.name} → you` : `You → ${row.name}`}
+                  {row.unavailable
+                    ? row.name
+                    : row.theyOwe
+                      ? `${row.name} → you`
+                      : `You → ${row.name}`}
                 </span>
-                <Money
-                  amount={row.amount}
-                  currency={currency}
-                  className="shrink-0 text-[13px] text-ink"
-                />
+                {row.unavailable ? (
+                  <span className="shrink-0 text-[11px] text-ink-muted">Rate unavailable</span>
+                ) : (
+                  <Money
+                    amount={row.amount}
+                    currency={currency}
+                    className="shrink-0 text-[13px] text-ink"
+                  />
+                )}
               </li>
             ))}
           </ul>

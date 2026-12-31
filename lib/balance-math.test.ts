@@ -30,7 +30,8 @@ function share(partial: Partial<ShareRow> & Pick<ShareRow, 'splitAmount'>): Shar
     note: 'Dinner',
     amount: dec('100.00'),
     currency: 'HKD',
-    convertedAmount: partial.convertedAmount ?? partial.splitAmount,
+    convertedAmount:
+      'convertedAmount' in partial ? (partial.convertedAmount ?? null) : partial.splitAmount,
     party: tamara,
     ...partial,
   };

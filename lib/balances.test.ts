@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Prisma } from '@/lib/generated/prisma/client';
+import { fetchExchangeRateServer } from '@/lib/rates-server';
 import type { PersonLedgerCreditRow } from './person-ledger';
 import { getCreditOnlyPairs, getPairBalances, getPairDetail, loadPairCredits } from './balances';
 import { summarizePairCredits } from './outstanding';
+
+vi.mock('@/lib/rates-server', () => ({ fetchExchangeRateServer: vi.fn() }));
 
 /**
  * A stand-in for `@/lib/db`.
@@ -107,6 +110,7 @@ function seedSplit(input: {
   settledAmount?: string;
   currency?: string;
   rate?: string | null;
+  rateToCurrency?: string | null;
   date?: Date;
   note?: string;
 }) {
@@ -127,6 +131,7 @@ function seedSplit(input: {
       amount: dec(input.amount),
       currency,
       rate: input.rate ?? null,
+      rateToCurrency: input.rateToCurrency ?? null,
       paidById: input.payerId,
       deletedAt: null,
       groupId: null,
@@ -159,12 +164,15 @@ function seedSettlement(input: {
 function seedGroup(input: {
   id: string;
   name: string;
+  sharedCurrency?: string;
   memberIds: string[];
   expenses?: {
     amount: string;
     paidById: string;
     currency?: string;
     rate?: string | null;
+    rateToCurrency?: string | null;
+    createdAt?: Date;
     splits: { userId: string; amount: string }[];
   }[];
   payments?: {
@@ -179,6 +187,7 @@ function seedGroup(input: {
   fake.state.groups.push({
     id: input.id,
     name: input.name,
+    sharedCurrency: input.sharedCurrency ?? 'HKD',
     archivedAt: null,
     deletedAt: null,
     members: input.memberIds.map((userId) => ({
@@ -189,8 +198,9 @@ function seedGroup(input: {
       amount: dec(expense.amount),
       currency: expense.currency ?? 'HKD',
       rate: expense.rate ?? null,
+      rateToCurrency: expense.rateToCurrency ?? null,
       paidById: expense.paidById,
-      createdAt: new Date('2026-11-10T00:00:00Z'),
+      createdAt: expense.createdAt ?? new Date('2026-11-10T00:00:00Z'),
       deletedAt: null,
       splits: expense.splits.map((split) => ({
         userId: split.userId,
@@ -218,6 +228,7 @@ beforeEach(() => {
   fake.state.splits.length = 0;
   fake.state.settlements.length = 0;
   fake.state.groups.length = 0;
+  vi.mocked(fetchExchangeRateServer).mockReset();
   seedUser(VIEWER, 'Viewer', 'HKD');
   seedUser(ALEX, 'Alex', 'HKD');
   seedUser(SAM, 'Sam', 'USD');
@@ -480,5 +491,121 @@ describe('group simplified pair balances', () => {
     });
 
     expect(await loadPairCredits(VIEWER, ALEX)).toEqual([]);
+  });
+
+  it('converts group plan rows to the viewer home currency using target-aware rates', async () => {
+    seedGroup({
+      id: 'group-1',
+      name: 'trip',
+      sharedCurrency: 'USD',
+      memberIds: [VIEWER, ALEX],
+      expenses: [
+        {
+          amount: '100.00',
+          paidById: ALEX,
+          currency: 'USD',
+          rate: '7.8',
+          rateToCurrency: 'USD',
+          splits: [
+            { userId: VIEWER, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ rate: 7.7 });
+
+    const pairs = await getPairBalances(VIEWER);
+    expect(fetchExchangeRateServer).toHaveBeenCalledWith('USD', 'HKD');
+    expect(pairs[0]?.amountIOwe.toFixed(2)).toBe('385.00');
+
+    const detail = await getPairDetail(VIEWER, ALEX);
+    expect(detail?.net.toFixed(2)).toBe('-385.00');
+    expect(detail?.groupBalances[0]?.convertedAmount).toBe(385);
+  });
+
+  it('marks a group row unconverted when no rate resolves instead of faking 1:1', async () => {
+    seedGroup({
+      id: 'group-1',
+      name: 'trip',
+      sharedCurrency: 'USD',
+      memberIds: [VIEWER, ALEX],
+      expenses: [
+        {
+          amount: '100.00',
+          paidById: ALEX,
+          currency: 'EUR',
+          splits: [
+            { userId: VIEWER, amount: '50.00' },
+            { userId: ALEX, amount: '50.00' },
+          ],
+        },
+      ],
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+
+    const pairs = await getPairBalances(VIEWER);
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0]?.net.toFixed(2)).toBe('0.00');
+    expect(pairs[0]?.conversionUnavailable).toBe(true);
+
+    const detail = await getPairDetail(VIEWER, ALEX);
+    expect(detail?.items[0]?.myShare).toBe(50);
+    expect(detail?.items[0]?.convertedAmount).toBeNull();
+    expect(detail?.conversionUnavailable).toBe(true);
+  });
+});
+
+describe('direct foreign rate targets', () => {
+  it('uses a stored rate only when it targets the viewer currency', async () => {
+    fake.state.users.find((user) => user.id === VIEWER)!.currency = 'HKD';
+    seedSplit({
+      id: 'alex-owes',
+      debtorId: ALEX,
+      payerId: VIEWER,
+      amount: '100.00',
+      currency: 'USD',
+      rate: '7.8',
+      rateToCurrency: 'HKD',
+    });
+    seedSplit({
+      id: 'alex-owes-eur',
+      debtorId: ALEX,
+      payerId: VIEWER,
+      amount: '100.00',
+      currency: 'EUR',
+      rate: '8.5',
+      rateToCurrency: 'GBP',
+      date: new Date('2026-11-02T00:00:00Z'),
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ rate: 8.7 });
+
+    const pairs = await getPairBalances(VIEWER);
+
+    expect(fetchExchangeRateServer).toHaveBeenCalledWith('EUR', 'HKD');
+    expect(pairs[0]?.amountOwedToMe.toFixed(2)).toBe('1650.00');
+  });
+
+  it('omits an unconvertible direct row from totals but keeps its native amount', async () => {
+    seedSplit({
+      id: 'alex-owes',
+      debtorId: ALEX,
+      payerId: VIEWER,
+      amount: '100.00',
+      currency: 'EUR',
+      rate: '8.5',
+      rateToCurrency: 'GBP',
+    });
+    vi.mocked(fetchExchangeRateServer).mockResolvedValue({ error: 'offline' });
+
+    const pairs = await getPairBalances(VIEWER);
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0]?.net.toFixed(2)).toBe('0.00');
+    expect(pairs[0]?.conversionUnavailable).toBe(true);
+
+    const detail = await getPairDetail(VIEWER, ALEX);
+    expect(detail?.items[0]?.theirShare).toBe(100);
+    expect(detail?.items[0]?.convertedAmount).toBeNull();
+    expect(detail?.ledger.conversionUnavailable).toBe(true);
   });
 });

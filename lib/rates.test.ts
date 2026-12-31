@@ -1,12 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchExchangeRate } from '@/lib/rates';
+import { expenseRateTargetCurrency, fetchExchangeRate } from '@/lib/rates';
 
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
 afterEach(() => {
   mockFetch.mockReset();
+});
+
+describe('expenseRateTargetCurrency', () => {
+  it('uses the group shared currency for group expenses and home for direct', () => {
+    expect(expenseRateTargetCurrency('group', 'USD', 'HKD')).toBe('USD');
+    expect(expenseRateTargetCurrency('direct', 'USD', 'HKD')).toBe('HKD');
+    expect(expenseRateTargetCurrency('group', 'invalid', 'HKD')).toBe('HKD');
+    expect(expenseRateTargetCurrency('group', null, 'HKD')).toBe('HKD');
+  });
 });
 
 describe('fetchExchangeRate', () => {

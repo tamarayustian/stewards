@@ -9,7 +9,7 @@ import {
   type GroupCurrencyBackfillExpense,
   type GroupCurrencyBackfillGroup,
 } from './group-currency-backfill';
-import { resolveGroupCurrencyRates } from './group-currency-rates';
+import { createExpenseRateResolver, resolveGroupCurrencyRates } from './group-currency-rates';
 
 vi.mock('@/lib/rates-server', () => ({ fetchExchangeRateServer: vi.fn() }));
 
@@ -96,6 +96,35 @@ describe('convertCents', () => {
   });
 });
 
+describe('createExpenseRateResolver', () => {
+  it('uses a matching stored target, ignores a mismatched target, and caches the fallback', async () => {
+    const fetchRate = vi.fn().mockResolvedValue({ rate: 0.13 });
+    const resolve = createExpenseRateResolver('HKD', fetchRate);
+
+    expect(await resolve('HKD', null)).toEqual({ rate: '1', toCurrency: 'HKD' });
+    expect(await resolve('CNY', { rate: '1.15', rateToCurrency: 'HKD' })).toEqual({
+      rate: '1.15',
+      toCurrency: 'HKD',
+    });
+    expect(await resolve('CNY', { rate: '0.16', rateToCurrency: 'USD' })).toEqual({
+      rate: '0.13',
+      toCurrency: 'HKD',
+    });
+    expect(await resolve('CNY', { rate: null, rateToCurrency: null })).toEqual({
+      rate: '0.13',
+      toCurrency: 'HKD',
+    });
+
+    expect(fetchRate).toHaveBeenCalledTimes(1);
+    expect(fetchRate).toHaveBeenCalledWith('CNY', 'HKD');
+  });
+
+  it('returns null when the fallback fails and never fabricates 1:1', async () => {
+    const resolve = createExpenseRateResolver('HKD', vi.fn().mockResolvedValue({ error: 'down' }));
+    expect(await resolve('CNY', { rate: '1.15', rateToCurrency: 'USD' })).toBeNull();
+  });
+});
+
 describe('resolveGroupCurrencyRates', () => {
   it('uses a matching stored rate without fetching', async () => {
     const fetchRate = vi.fn();
@@ -145,6 +174,14 @@ describe('resolveGroupCurrencyRates', () => {
     expect(rates.get('USD')).toEqual({ rate: '7.8', toCurrency: 'HKD' });
     expect(rates.get('JPY')).toBeNull();
     expect(fetchExchangeRateServer).toHaveBeenCalledWith('JPY', 'HKD');
+  });
+
+  it('includes extra plan/payment currencies in the resolved map', async () => {
+    const fetchRate = vi.fn().mockResolvedValue({ rate: 7.8 });
+    const rates = await resolveGroupCurrencyRates([], 'HKD', fetchRate, ['USD']);
+
+    expect(fetchRate).toHaveBeenCalledWith('USD', 'HKD');
+    expect(rates.get('USD')).toEqual({ rate: '7.8', toCurrency: 'HKD' });
   });
 
   it('returns null rather than throwing when the fetcher throws or rejects the rate', async () => {

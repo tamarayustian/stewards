@@ -1770,7 +1770,12 @@ export async function shareGroupPlan(_prev: unknown, formData: FormData) {
         return { ok: false as const, error: 'Add an expense before sharing this group.' };
       }
 
-      const rates = await resolveGroupCurrencyRates(ledgerData.expenses, ledgerData.sharedCurrency);
+      const rates = await resolveGroupCurrencyRates(
+        ledgerData.expenses,
+        ledgerData.sharedCurrency,
+        undefined,
+        ledgerData.ledger.plan.map((row) => row.currency),
+      );
       const now = new Date();
       const expiresAt = new Date(now.getTime() + 72 * 60 * 60 * 1000);
       const token = createShareToken();

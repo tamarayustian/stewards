@@ -1,6 +1,6 @@
 import { Prisma } from '@/lib/generated/prisma/client';
 
-import { convertCents, type GroupCurrencyRate } from './group-currency';
+import { convertCentsToTarget, type GroupCurrencyRate } from './group-currency';
 import type { GroupLedger } from './group-ledger';
 import { toCents } from './settlements';
 
@@ -27,14 +27,7 @@ function convertCentsToShared(
   sharedCurrency: string,
   rates: ReadonlyMap<string, GroupCurrencyRate | null>,
 ): number | null {
-  if (currency === sharedCurrency) return cents;
-  const entry = rates.get(currency);
-  if (!entry || entry.toCurrency !== sharedCurrency) return null;
-  try {
-    return convertCents(cents, entry.rate);
-  } catch {
-    return null;
-  }
+  return convertCentsToTarget(cents, currency, sharedCurrency, rates.get(currency));
 }
 
 /**

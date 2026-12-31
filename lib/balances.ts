@@ -11,6 +11,12 @@ import { toViewerCurrency } from '@/lib/currency-convert';
 import { type Currency } from '@/lib/currencies';
 import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
+import { convertCentsToTarget } from '@/lib/group-currency';
+import {
+  createExpenseRateResolver,
+  resolveGroupCurrencyRates,
+  type ExpenseRateResolver,
+} from '@/lib/group-currency-rates';
 import { loadGroupLedgersForUser, type GroupLedgerData } from '@/lib/group-ledger-queries';
 import {
   hasOutstandingShare,
@@ -45,6 +51,7 @@ const owedToMeSelect = {
       amount: true,
       currency: true,
       rate: true,
+      rateToCurrency: true,
     },
   },
   user: { select: { name: true, phone: true, isRegistered: true } },
@@ -63,6 +70,7 @@ const iOweSelect = {
       amount: true,
       currency: true,
       rate: true,
+      rateToCurrency: true,
       paidById: true,
       paidBy: { select: { name: true, phone: true, isRegistered: true } },
     },
@@ -75,11 +83,18 @@ type ReminderWithSender = Prisma.ReminderGetPayload<{
   include: { from: { select: { name: true } } };
 }>;
 
-function toOwedToMeRow(split: OwedToMeSplit, viewerCurrency: Currency): ShareRow {
-  const rate = split.expense.currency === viewerCurrency ? 1 : Number(split.expense.rate ?? '1');
+async function toOwedToMeRow(
+  split: OwedToMeSplit,
+  viewerCurrency: Currency,
+  resolveRate: ExpenseRateResolver,
+): Promise<ShareRow> {
   // A share's money is what is still owed on it, not the original split: a
   // part-paid share keeps showing, with the reduced amount.
   const outstanding = outstandingDecimal(split.amount, split.settledAmount);
+  const rate = await resolveRate(split.expense.currency, {
+    rate: split.expense.rate,
+    rateToCurrency: split.expense.rateToCurrency,
+  });
   return {
     splitId: split.id,
     expenseId: split.expense.id,
@@ -88,7 +103,12 @@ function toOwedToMeRow(split: OwedToMeSplit, viewerCurrency: Currency): ShareRow
     amount: split.expense.amount,
     currency: split.expense.currency,
     splitAmount: outstanding,
-    convertedAmount: outstanding.mul(rate),
+    convertedAmount: toViewerCurrency(
+      outstanding,
+      split.expense.currency,
+      rate?.rate ?? null,
+      viewerCurrency,
+    ),
     party: {
       id: split.userId,
       name: split.user.name,
@@ -98,9 +118,16 @@ function toOwedToMeRow(split: OwedToMeSplit, viewerCurrency: Currency): ShareRow
   };
 }
 
-function toIOweRow(split: IOweSplit, viewerCurrency: Currency): ShareRow {
-  const rate = split.expense.currency === viewerCurrency ? 1 : Number(split.expense.rate ?? '1');
+async function toIOweRow(
+  split: IOweSplit,
+  viewerCurrency: Currency,
+  resolveRate: ExpenseRateResolver,
+): Promise<ShareRow> {
   const outstanding = outstandingDecimal(split.amount, split.settledAmount);
+  const rate = await resolveRate(split.expense.currency, {
+    rate: split.expense.rate,
+    rateToCurrency: split.expense.rateToCurrency,
+  });
   return {
     splitId: split.id,
     expenseId: split.expense.id,
@@ -109,7 +136,12 @@ function toIOweRow(split: IOweSplit, viewerCurrency: Currency): ShareRow {
     amount: split.expense.amount,
     currency: split.expense.currency,
     splitAmount: outstanding,
-    convertedAmount: outstanding.mul(rate),
+    convertedAmount: toViewerCurrency(
+      outstanding,
+      split.expense.currency,
+      rate?.rate ?? null,
+      viewerCurrency,
+    ),
     party: {
       id: split.expense.paidById,
       name: split.expense.paidBy.name,
@@ -130,22 +162,43 @@ type GroupPairRows = { owedToMeRows: ShareRow[]; iOweRows: ShareRow[] };
 // Simplified group transfers are pair balances too: a viewer's group plan row
 // becomes a synthetic share row for the other member in that row. Direct and
 // group rows are merged only for display; the group ledger stays the source.
-function groupPlanShareRows(
+async function groupPlanShareRows(
   ledgers: readonly GroupLedgerData[],
   viewerId: string,
   viewerCurrency: Currency,
   counterparties: ReadonlyMap<string, Counterparty>,
   onlyOtherId?: string,
-): GroupPairRows {
+): Promise<GroupPairRows> {
   const owedToMeRows: ShareRow[] = [];
   const iOweRows: ShareRow[] = [];
 
-  for (const group of ledgers) {
-    for (const row of group.ledger.plan) {
-      if (row.debtorId !== viewerId && row.creditorId !== viewerId) continue;
-      const otherId = row.debtorId === viewerId ? row.creditorId : row.debtorId;
-      if (onlyOtherId && otherId !== onlyOtherId) continue;
+  const relevant = ledgers
+    .map((group) => ({
+      group,
+      rows: group.ledger.plan.filter((row) => {
+        if (row.debtorId !== viewerId && row.creditorId !== viewerId) return false;
+        const otherId = row.debtorId === viewerId ? row.creditorId : row.debtorId;
+        return !onlyOtherId || otherId === onlyOtherId;
+      }),
+    }))
+    .filter((entry) => entry.rows.length > 0);
 
+  const resolved = await Promise.all(
+    relevant.map(async ({ group, rows }) => ({
+      group,
+      rows,
+      rates: await resolveGroupCurrencyRates(
+        group.expenses,
+        viewerCurrency,
+        undefined,
+        rows.map((row) => row.currency),
+      ),
+    })),
+  );
+
+  for (const { group, rows, rates } of resolved) {
+    for (const row of rows) {
+      const otherId = row.debtorId === viewerId ? row.creditorId : row.debtorId;
       const party = counterparties.get(otherId) ?? {
         id: otherId,
         name: group.names.get(otherId) ?? 'Unknown member',
@@ -153,11 +206,11 @@ function groupPlanShareRows(
         isRegistered: false,
       };
       const nativeAmount = new Prisma.Decimal(row.amountCents).div(100);
-      const converted = toViewerCurrency(
-        nativeAmount,
+      const convertedCents = convertCentsToTarget(
+        row.amountCents,
         row.currency,
-        group.ledger.rates.get(row.currency) ?? null,
         viewerCurrency,
+        rates.get(row.currency),
       );
       const shareRow: ShareRow = {
         splitId: `group:${group.id}:${row.debtorId}:${row.creditorId}:${row.currency}`,
@@ -167,7 +220,8 @@ function groupPlanShareRows(
         amount: nativeAmount,
         currency: row.currency,
         splitAmount: nativeAmount,
-        convertedAmount: converted,
+        convertedAmount:
+          convertedCents === null ? null : new Prisma.Decimal(convertedCents).div(100),
         party,
         groupId: group.id,
         groupName: group.name,
@@ -227,14 +281,19 @@ async function loadPairRows(userId: string): Promise<PairRows> {
   ]);
 
   const viewerCurrency = (viewer?.currency ?? 'HKD') as Currency;
+  const resolveRate = createExpenseRateResolver(viewerCurrency);
   // A zero-outstanding row is not a balance: the share is closed even if a
   // later rebuild has not cleared its `settledAt` yet.
-  const directOwedToMeRows = owedToMe
-    .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
-    .map((split) => toOwedToMeRow(split, viewerCurrency));
-  const directIOweRows = iOwe
-    .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
-    .map((split) => toIOweRow(split, viewerCurrency));
+  const directOwedToMeRows = await Promise.all(
+    owedToMe
+      .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
+      .map((split) => toOwedToMeRow(split, viewerCurrency, resolveRate)),
+  );
+  const directIOweRows = await Promise.all(
+    iOwe
+      .filter((split) => hasOutstandingShare(split.amount, split.settledAmount))
+      .map((split) => toIOweRow(split, viewerCurrency, resolveRate)),
+  );
   const groupRows = await loadGroupPairRows(userId, viewerCurrency, groupLedgers);
 
   return {
@@ -246,7 +305,7 @@ async function loadPairRows(userId: string): Promise<PairRows> {
 
 function summarize(owedToMeRows: ShareRow[], iOweRows: ShareRow[]): PairSummary[] {
   return computePairSummaries(owedToMeRows, iOweRows)
-    .filter((pair) => !pair.net.isZero())
+    .filter((pair) => !pair.net.isZero() || pair.conversionUnavailable)
     .sort((a, b) => Math.abs(b.net.toNumber()) - Math.abs(a.net.toNumber()));
 }
 
@@ -285,6 +344,7 @@ export async function getCreditOnlyPairs(
         net: zero,
         unsettledCount: 0,
         iOweCount: 0,
+        conversionUnavailable: false,
       };
     })
     .sort((a, b) => a.counterparty.name.localeCompare(b.counterparty.name));
@@ -417,6 +477,7 @@ const pairSplitSelect = {
       amount: true,
       currency: true,
       rate: true,
+      rateToCurrency: true,
     },
   },
 } satisfies Prisma.ExpenseSplitSelect;
@@ -426,15 +487,20 @@ type PairSplit = Prisma.ExpenseSplitGetPayload<{ select: typeof pairSplitSelect 
 // One split feeds two views: the open-share row the existing pair detail and
 // WhatsApp draft already consume, and the ledger entry that also keeps the
 // cleared projection and the original share for the running-balance column.
-function toPairExpense(
+async function toPairExpense(
   split: PairSplit,
   counterparty: Counterparty,
   viewerCurrency: Currency,
   direction: Direction,
-): { ledger: PersonLedgerExpense; shareRow: ShareRow | null } {
-  const rate = split.expense.currency === viewerCurrency ? 1 : Number(split.expense.rate ?? '1');
+  resolveRate: ExpenseRateResolver,
+): Promise<{ ledger: PersonLedgerExpense; shareRow: ShareRow | null }> {
   const outstanding = outstandingDecimal(split.amount, split.settledAmount);
   const date = split.expense.occurredAt ?? split.expense.createdAt;
+  const resolved = await resolveRate(split.expense.currency, {
+    rate: split.expense.rate,
+    rateToCurrency: split.expense.rateToCurrency,
+  });
+  const rate = resolved === null ? null : Number(resolved.rate);
 
   const ledger: PersonLedgerExpense = {
     splitId: split.id,
@@ -464,7 +530,12 @@ function toPairExpense(
       amount: split.expense.amount,
       currency: split.expense.currency,
       splitAmount: outstanding,
-      convertedAmount: outstanding.mul(rate),
+      convertedAmount: toViewerCurrency(
+        outstanding,
+        split.expense.currency,
+        resolved?.rate ?? null,
+        viewerCurrency,
+      ),
       party: counterparty,
     },
   };
@@ -510,25 +581,34 @@ export async function getPairDetail(
   if (!counterpartyRow) return null;
 
   const counterparty: Counterparty = { id: otherUserId, ...counterpartyRow };
+  const resolveRate = createExpenseRateResolver(viewerCurrency);
 
   const owedToMeRows: ShareRow[] = [];
   const iOweRows: ShareRow[] = [];
   const ledgerExpenses: PersonLedgerExpense[] = [];
 
-  for (const split of owedToMe) {
-    const { ledger, shareRow } = toPairExpense(split, counterparty, viewerCurrency, 'theyOweMe');
+  const owedRows = await Promise.all(
+    owedToMe.map((split) =>
+      toPairExpense(split, counterparty, viewerCurrency, 'theyOweMe', resolveRate),
+    ),
+  );
+  for (const { ledger, shareRow } of owedRows) {
     ledgerExpenses.push(ledger);
     if (shareRow) owedToMeRows.push(shareRow);
   }
-  for (const split of iOwe) {
-    const { ledger, shareRow } = toPairExpense(split, counterparty, viewerCurrency, 'iOweThem');
+  const iOweRowsBuilt = await Promise.all(
+    iOwe.map((split) =>
+      toPairExpense(split, counterparty, viewerCurrency, 'iOweThem', resolveRate),
+    ),
+  );
+  for (const { ledger, shareRow } of iOweRowsBuilt) {
     ledgerExpenses.push(ledger);
     if (shareRow) iOweRows.push(shareRow);
   }
 
   // Simplified group transfers between this pair count toward the headline and
   // the group breakdown, but stay out of the direct expense ledger below.
-  const groupRows = groupPlanShareRows(
+  const groupRows = await groupPlanShareRows(
     groupLedgers,
     userId,
     viewerCurrency,

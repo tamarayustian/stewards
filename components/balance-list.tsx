@@ -68,13 +68,29 @@ export function BalanceList({
                     </div>
                     <div>
                       <StatePill
-                        tone={pair.net.isZero() ? 'settled' : pair.net.gt(0) ? 'open' : 'part'}
+                        tone={
+                          pair.conversionUnavailable
+                            ? 'part'
+                            : pair.net.isZero()
+                              ? 'settled'
+                              : pair.net.gt(0)
+                                ? 'open'
+                                : 'part'
+                        }
                       >
-                        {pair.net.isZero() ? 'Settled' : pair.net.gt(0) ? 'Owes you' : 'You owe'}
+                        {pair.conversionUnavailable
+                          ? 'Rate unavailable'
+                          : pair.net.isZero()
+                            ? 'Settled'
+                            : pair.net.gt(0)
+                              ? 'Owes you'
+                              : 'You owe'}
                       </StatePill>
                     </div>
                     <div className="lg:text-right">
-                      {pair.net.isZero() ? (
+                      {pair.conversionUnavailable ? (
+                        <span className="text-[11px] text-ink-muted">Rate unavailable</span>
+                      ) : pair.net.isZero() ? (
                         <span className="text-[13px] text-ink-muted">—</span>
                       ) : (
                         <Money

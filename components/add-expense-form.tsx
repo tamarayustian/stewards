@@ -26,7 +26,7 @@ import { CURRENCIES, type Currency, validateCurrency } from '@/lib/currencies';
 import { expenseDateMax, localExpenseDateKey } from '@/lib/expense-date';
 import { eligibleEditParticipants } from '@/lib/expense-participants';
 import { formatMoney } from '@/lib/money';
-import { fetchExchangeRate } from '@/lib/rates';
+import { expenseRateTargetCurrency, fetchExchangeRate } from '@/lib/rates';
 import { equalParticipantAmounts, formatAmount, totalCents } from '@/lib/splits';
 
 type Mode = 'group' | 'direct';
@@ -39,6 +39,7 @@ interface MemberOption {
 interface GroupOption {
   id: string;
   name: string;
+  sharedCurrency: string;
   memberCount: number;
   members: MemberOption[];
 }
@@ -85,18 +86,17 @@ export function AddExpenseForm({
   homeCurrency?: Currency;
   returnTo?: string;
 }) {
-  const [mode, setMode] = useState<Mode>(
-    initialExpense
-      ? initialExpense.groupId
-        ? 'group'
-        : 'direct'
-      : groups.length > 0
-        ? 'group'
-        : 'direct',
-  );
-  const [selectedGroupId, setSelectedGroupId] = useState<string>(
-    initialExpense?.groupId ?? initialGroupId ?? groups[0]?.id ?? '',
-  );
+  const initialMode: Mode = initialExpense
+    ? initialExpense.groupId
+      ? 'group'
+      : 'direct'
+    : groups.length > 0
+      ? 'group'
+      : 'direct';
+  const initialSelectedGroupId = initialExpense?.groupId ?? initialGroupId ?? groups[0]?.id ?? '';
+  const initialCurrency = initialExpense?.currency ?? 'HKD';
+  const [mode, setMode] = useState<Mode>(initialMode);
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(initialSelectedGroupId);
   const [selectedUsers, setSelectedUsers] = useState<string[]>(
     initialExpense
       ? initialExpense.participants.filter((p) => p.id !== currentUserId).map((p) => p.id)
@@ -132,12 +132,19 @@ export function AddExpenseForm({
   const dateMax = expenseDateMax(today, initialExpense?.occurredAt);
   const [customized, setCustomized] = useState(Boolean(initialExpense));
   const [payerId, setPayerId] = useState<string>(initialExpense?.paidById ?? currentUserId);
-  const [currency, setCurrency] = useState<Currency>(initialExpense?.currency ?? 'HKD');
+  const [currency, setCurrency] = useState<Currency>(initialCurrency);
   const [rateInfo, setRateInfo] = useState<{ rate: number; from: Currency; to: Currency } | null>(
     null,
   );
   const [rateError, setRateError] = useState<string | null>(null);
-  const [rateLoading, setRateLoading] = useState(currency !== homeCurrency);
+  const [rateLoading, setRateLoading] = useState(
+    initialCurrency !==
+      expenseRateTargetCurrency(
+        initialMode,
+        groups.find((g) => g.id === initialSelectedGroupId)?.sharedCurrency,
+        homeCurrency,
+      ),
+  );
   const router = useRouter();
   const { toast } = useToast();
   const alive = useRef(true);
@@ -175,28 +182,29 @@ export function AddExpenseForm({
     });
   }
 
+  const selectedGroup = groups.find((g) => g.id === selectedGroupId);
+  const rateTarget = expenseRateTargetCurrency(mode, selectedGroup?.sharedCurrency, homeCurrency);
+
   useEffect(() => {
-    if (currency === homeCurrency) return;
+    if (currency === rateTarget) return;
 
     let cancelled = false;
 
-    fetchExchangeRate(currency, homeCurrency).then((result) => {
+    fetchExchangeRate(currency, rateTarget).then((result) => {
       if (cancelled) return;
       setRateLoading(false);
       if ('error' in result) {
         setRateError(result.error);
         setRateInfo(null);
       } else {
-        setRateInfo({ rate: result.rate, from: currency, to: homeCurrency });
+        setRateInfo({ rate: result.rate, from: currency, to: rateTarget });
       }
     });
 
     return () => {
       cancelled = true;
     };
-  }, [currency, homeCurrency]);
-
-  const selectedGroup = groups.find((g) => g.id === selectedGroupId);
+  }, [currency, rateTarget]);
 
   const directParticipants: Participant[] = [
     { id: currentUserId, name: 'You' },
@@ -264,10 +272,17 @@ export function AddExpenseForm({
     return nextPayer;
   }
 
+  function resetRateForTarget(target: Currency) {
+    setRateInfo(null);
+    setRateError(null);
+    setRateLoading(currency !== target);
+  }
+
   function chooseMode(next: Mode) {
     setMode(next);
     if (next === 'group') {
       const first = groups[0];
+      resetRateForTarget(expenseRateTargetCurrency('group', first?.sharedCurrency, homeCurrency));
       setSelectedGroupId(first?.id ?? '');
       const memberIds = (first?.members ?? []).map((m) => m.id);
       setSelectedGroupUserIds(memberIds);
@@ -280,6 +295,7 @@ export function AddExpenseForm({
         setAmounts(equalParticipantAmounts(rows, totalAmount, nextPayer));
       }
     } else {
+      resetRateForTarget(homeCurrency);
       const nextPayer = resolvePayer(directParticipants);
       if (!customized) {
         setAmounts(equalParticipantAmounts(directParticipants, totalAmount, nextPayer));
@@ -365,6 +381,7 @@ export function AddExpenseForm({
   function selectGroup(id: string) {
     setSelectedGroupId(id);
     const group = groups.find((g) => g.id === id);
+    resetRateForTarget(expenseRateTargetCurrency('group', group?.sharedCurrency, homeCurrency));
     setSelectedGroupUserIds((group?.members ?? []).map((m) => m.id));
     const rows: Participant[] = (group?.members ?? []).map((m) => ({
       id: m.id,
@@ -541,14 +558,9 @@ export function AddExpenseForm({
               onChange={(e) => {
                 const next = validateCurrency(e.target.value) ?? 'HKD';
                 setCurrency(next);
-                if (next === homeCurrency) {
-                  setRateInfo(null);
-                  setRateError(null);
-                  setRateLoading(false);
-                } else {
-                  setRateLoading(true);
-                  setRateError(null);
-                }
+                setRateInfo(null);
+                setRateError(null);
+                setRateLoading(next !== rateTarget);
               }}
               className="num shrink-0 border-0 bg-transparent py-1 text-[13px] text-ink-muted outline-none"
             >

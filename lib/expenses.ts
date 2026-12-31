@@ -2,8 +2,8 @@ import db from '@/lib/db';
 import { Prisma } from '@/lib/generated/prisma/client';
 import { toViewerCurrency } from '@/lib/currency-convert';
 import { summarizeGroupBalances, type GroupBalances } from '@/lib/group-balances';
-import type { GroupCurrencyRate } from '@/lib/group-currency';
-import { resolveGroupCurrencyRates } from '@/lib/group-currency-rates';
+import { convertCentsToTarget, type GroupCurrencyRate } from '@/lib/group-currency';
+import { createExpenseRateResolver, resolveGroupCurrencyRates } from '@/lib/group-currency-rates';
 import type { GroupSettlementPlanRow } from '@/lib/group-ledger';
 import {
   loadGroupLedgerData,
@@ -23,6 +23,8 @@ export type BalanceSummary = {
   youAreOwed: Prisma.Decimal;
   unsettledCount: number;
   owedCount: number;
+  /** Currencies with no usable rate into the viewer's home currency. */
+  unconvertedCurrencies: string[];
 };
 
 export async function getBalances(userId: string): Promise<BalanceSummary> {
@@ -44,7 +46,7 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
       select: {
         amount: true,
         settledAmount: true,
-        expense: { select: { currency: true, rate: true, paidById: true } },
+        expense: { select: { currency: true, rate: true, rateToCurrency: true, paidById: true } },
       },
     }),
     db.expenseSplit.findMany({
@@ -57,13 +59,27 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
         userId: true,
         amount: true,
         settledAmount: true,
-        expense: { select: { currency: true, rate: true } },
+        expense: { select: { currency: true, rate: true, rateToCurrency: true } },
       },
     }),
     loadGroupLedgersForUser(userId),
   ]);
 
   const viewerCurrency = (viewer?.currency ?? 'HKD') as string;
+  const resolveRate = createExpenseRateResolver(viewerCurrency);
+  const unconverted = new Set<string>();
+
+  const resolveConverted = async (
+    currency: string,
+    rate: string | null,
+    rateToCurrency: string | null,
+    amount: Prisma.Decimal,
+  ): Promise<Prisma.Decimal | null> => {
+    const entry = await resolveRate(currency, { rate, rateToCurrency });
+    const converted = toViewerCurrency(amount, currency, entry?.rate ?? null, viewerCurrency);
+    if (converted === null) unconverted.add(currency);
+    return converted;
+  };
 
   // `settledAt: null` says "not fully settled"; the amount still owed is
   // `amount - settledAmount`. Prisma cannot compare two columns, so the
@@ -86,63 +102,82 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
     }),
   );
 
-  const youOwe = owingRows.reduce(
-    (sum, split) =>
-      sum.plus(
-        toViewerCurrency(
+  const [owingConverted, owedConverted, groupRates] = await Promise.all([
+    Promise.all(
+      owingRows.map((split) =>
+        resolveConverted(
+          split.expense.currency,
+          split.expense.rate,
+          split.expense.rateToCurrency,
           debtOutstandingDecimal({
             splitUserId: userId,
             payerId: split.expense.paidById,
             amount: split.amount,
             settledAmount: split.settledAmount,
           }),
-          split.expense.currency,
-          split.expense.rate,
-          viewerCurrency,
         ),
       ),
-    new Prisma.Decimal(0),
-  );
-  const youAreOwed = owedRows.reduce(
-    (sum, split) =>
-      sum.plus(
-        toViewerCurrency(
+    ),
+    Promise.all(
+      owedRows.map((split) =>
+        resolveConverted(
+          split.expense.currency,
+          split.expense.rate,
+          split.expense.rateToCurrency,
           debtOutstandingDecimal({
             splitUserId: split.userId,
             payerId: userId,
             amount: split.amount,
             settledAmount: split.settledAmount,
           }),
-          split.expense.currency,
-          split.expense.rate,
-          viewerCurrency,
         ),
       ),
-    new Prisma.Decimal(0),
-  );
+    ),
+    Promise.all(
+      groupLedgers.map((group) =>
+        resolveGroupCurrencyRates(
+          group.expenses,
+          viewerCurrency,
+          undefined,
+          group.ledger.plan.map((row) => row.currency),
+        ),
+      ),
+    ),
+  ]);
+
+  let youOwe = new Prisma.Decimal(0);
+  for (const converted of owingConverted) {
+    if (converted !== null) youOwe = youOwe.add(converted);
+  }
+  let youAreOwed = new Prisma.Decimal(0);
+  for (const converted of owedConverted) {
+    if (converted !== null) youAreOwed = youAreOwed.add(converted);
+  }
 
   const owedBorrowers = new Set(owedRows.map((split) => split.userId));
   let groupOwe = new Prisma.Decimal(0);
   let groupOwed = new Prisma.Decimal(0);
   let groupDebtRows = 0;
 
-  for (const group of groupLedgers) {
+  for (const [index, group] of groupLedgers.entries()) {
+    const rates = groupRates[index];
     for (const row of group.ledger.plan) {
-      const amount = new Prisma.Decimal(row.amountCents).div(100);
-      const converted = toViewerCurrency(
-        amount,
+      if (row.debtorId === userId) groupDebtRows += 1;
+      if (row.creditorId === userId) owedBorrowers.add(row.debtorId);
+
+      const convertedCents = convertCentsToTarget(
+        row.amountCents,
         row.currency,
-        group.ledger.rates.get(row.currency) ?? null,
         viewerCurrency,
+        rates?.get(row.currency),
       );
-      if (row.debtorId === userId) {
-        groupOwe = groupOwe.add(converted);
-        groupDebtRows += 1;
+      if (convertedCents === null) {
+        unconverted.add(row.currency);
+        continue;
       }
-      if (row.creditorId === userId) {
-        groupOwed = groupOwed.add(converted);
-        owedBorrowers.add(row.debtorId);
-      }
+      const converted = new Prisma.Decimal(convertedCents).div(100);
+      if (row.debtorId === userId) groupOwe = groupOwe.add(converted);
+      if (row.creditorId === userId) groupOwed = groupOwed.add(converted);
     }
   }
 
@@ -151,6 +186,7 @@ export async function getBalances(userId: string): Promise<BalanceSummary> {
     youAreOwed: youAreOwed.add(groupOwed),
     unsettledCount: owingRows.length + groupDebtRows,
     owedCount: owedBorrowers.size,
+    unconvertedCurrencies: [...unconverted].sort(),
   };
 }
 
@@ -300,10 +336,12 @@ export type ActivityPage = {
   groups: { id: string; name: string }[];
 };
 
-export async function listGroupOptions(userId: string): Promise<{ id: string; name: string }[]> {
+export async function listGroupOptions(
+  userId: string,
+): Promise<{ id: string; name: string; sharedCurrency: string }[]> {
   return db.group.findMany({
     where: { deletedAt: null, members: { some: { userId } } },
-    select: { id: true, name: true },
+    select: { id: true, name: true, sharedCurrency: true },
     orderBy: { name: 'asc' },
   });
 }
@@ -365,6 +403,7 @@ export async function hasAnyActivity(userId: string): Promise<boolean> {
 export type GroupSummary = {
   id: string;
   name: string;
+  sharedCurrency: string;
   archived: boolean;
   memberCount: number;
   joinedAt: Date;
@@ -399,6 +438,7 @@ export async function listGroups(userId: string): Promise<GroupSummary[]> {
     return {
       id: m.group.id,
       name: m.group.name,
+      sharedCurrency: m.group.sharedCurrency,
       archived: m.group.archivedAt !== null,
       memberCount: m.group.members.length,
       joinedAt: m.joinedAt,
@@ -470,7 +510,9 @@ export async function getGroup(groupId: string, userId: string): Promise<GroupDe
   if (!group || !ledgerData) return null;
 
   const sharedCurrency = group.sharedCurrency || ledgerData.sharedCurrency;
-  const ratesMap = await resolveGroupCurrencyRates(ledgerData.expenses, sharedCurrency);
+  const ratesMap = await resolveGroupCurrencyRates(ledgerData.expenses, sharedCurrency, undefined, [
+    ...ledgerData.ledger.positions.keys(),
+  ]);
   const rates: Record<string, GroupCurrencyRate | null> = {};
   for (const [currency, entry] of ratesMap) rates[currency] = entry;
   const viewerMembership = group.members.find((m) => m.userId === userId);

@@ -18,10 +18,6 @@ export type GroupLedgerExpense = {
   paidById: string;
   currency: string;
   createdAt: Date;
-  /** Exchange-rate snapshot for viewer-currency display; null for same-currency or legacy rows. */
-  rate?: Prisma.Decimal | string | null;
-  /** Currency `rate` converts to; null for same-currency or legacy rows. */
-  rateToCurrency?: string | null;
   splits: readonly {
     userId: string;
     amount: Prisma.Decimal | string;
@@ -50,8 +46,6 @@ export type GroupLedger = {
   /** currency -> userId -> net cents; zero positions are omitted. */
   positions: Map<string, Map<string, number>>;
   plan: GroupSettlementPlanRow[];
-  /** currency -> latest non-null active expense rate in that currency, or null. */
-  rates: Map<string, string | null>;
 };
 
 export type GroupLedgerInput = {
@@ -79,10 +73,6 @@ function addPosition(
   positions.set(userId, (positions.get(userId) ?? 0) + deltaCents);
 }
 
-function rateText(rate: Prisma.Decimal | string): string {
-  return typeof rate === 'string' ? rate : rate.toString();
-}
-
 type Balance = { id: string; name: string; cents: number };
 
 const compareBalances = (a: Balance, b: Balance): number =>
@@ -94,23 +84,9 @@ export function buildGroupLedger(input: GroupLedgerInput): GroupLedger {
 
   const currencies = new Set<string>();
   const rawPositions = new Map<string, Map<string, number>>();
-  const ratesByCurrency = new Map<string, { at: Date; rate: string }>();
 
   for (const expense of expenses) {
     currencies.add(expense.currency);
-
-    if (expense.rate != null) {
-      const rate = rateText(expense.rate);
-      const existing = ratesByCurrency.get(expense.currency);
-      if (
-        !existing ||
-        expense.createdAt.getTime() > existing.at.getTime() ||
-        (expense.createdAt.getTime() === existing.at.getTime() &&
-          compareText(rate, existing.rate) > 0)
-      ) {
-        ratesByCurrency.set(expense.currency, { at: expense.createdAt, rate });
-      }
-    }
 
     for (const split of expense.splits) {
       // The payer's own share is never a debt, whatever its amount.
@@ -135,13 +111,11 @@ export function buildGroupLedger(input: GroupLedgerInput): GroupLedger {
   const nameOf = (id: string) => names.get(id) ?? UNKNOWN_MEMBER;
 
   const positions = new Map<string, Map<string, number>>();
-  const rates = new Map<string, string | null>();
   for (const currency of orderedCurrencies) {
     const entries = [...(rawPositions.get(currency) ?? new Map<string, number>())]
       .filter(([, cents]) => cents !== 0)
       .sort(([a], [b]) => compareText(a, b));
     if (entries.length > 0) positions.set(currency, new Map(entries));
-    rates.set(currency, ratesByCurrency.get(currency)?.rate ?? null);
   }
 
   const plan: GroupSettlementPlanRow[] = [];
@@ -192,5 +166,5 @@ export function buildGroupLedger(input: GroupLedgerInput): GroupLedger {
       compareText(a.creditorId, b.creditorId),
   );
 
-  return { positions, plan, rates };
+  return { positions, plan };
 }

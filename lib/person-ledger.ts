@@ -39,8 +39,8 @@ export interface PersonLedgerExpense {
   share: Prisma.Decimal;
   /** The projection of what has been cleared on this share. */
   cleared: Prisma.Decimal;
-  /** Snapshot conversion to the viewer's home currency (1 when it is the same). */
-  rate: number;
+  /** Snapshot conversion to the viewer's home currency (1 when it is the same); null if unavailable. */
+  rate: number | null;
   direction: Direction;
 }
 
@@ -95,6 +95,8 @@ export interface PersonLedger {
   currentBalance: Prisma.Decimal;
   firstDate: Date | null;
   lastDate: Date | null;
+  /** True when a row had no usable rate and is excluded from converted totals. */
+  conversionUnavailable: boolean;
 }
 
 function byEntryOrder(a: PersonLedgerExpense, b: PersonLedgerExpense): number {
@@ -124,13 +126,18 @@ export function buildPersonLedger(
 
   let running = zero;
   let settledTogether = zero;
+  let conversionUnavailable = false;
   const expenseRows = ordered.map<PersonLedgerExpenseRow>((entry) => {
     const outstanding = outstandingDecimal(entry.share, entry.cleared);
     const cleared = entry.share.minus(outstanding);
-    settledTogether = settledTogether.plus(cleared.mul(entry.rate));
-
-    const converted = outstanding.mul(entry.rate);
-    running = entry.direction === 'theyOweMe' ? running.plus(converted) : running.minus(converted);
+    if (entry.rate === null) {
+      conversionUnavailable = true;
+    } else {
+      settledTogether = settledTogether.plus(cleared.mul(entry.rate));
+      const converted = outstanding.mul(entry.rate);
+      running =
+        entry.direction === 'theyOweMe' ? running.plus(converted) : running.minus(converted);
+    }
     const open = !outstanding.isZero();
 
     return {
@@ -178,5 +185,6 @@ export function buildPersonLedger(
     currentBalance: running,
     firstDate,
     lastDate,
+    conversionUnavailable,
   };
 }
