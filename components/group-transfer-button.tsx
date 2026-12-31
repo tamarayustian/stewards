@@ -24,7 +24,7 @@ export function MarkGroupTransferButton({
   debtorId: string;
   creditorId: string;
   currency: string;
-  label: 'Mark paid' | 'Mark received';
+  label: 'Mark paid' | 'Mark received' | 'Record payment';
   pendingLabel?: string;
   title: string;
 }) {
@@ -33,7 +33,12 @@ export function MarkGroupTransferButton({
     const result = await settleGroupTransfer(prev, formData);
     if (result && !('error' in result)) {
       toast({
-        title: label === 'Mark received' ? 'Marked as received' : 'Marked as paid',
+        title:
+          label === 'Mark received'
+            ? 'Marked as received'
+            : label === 'Record payment'
+              ? 'Payment recorded'
+              : 'Marked as paid',
         variant: 'success',
       });
     }

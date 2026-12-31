@@ -1183,9 +1183,10 @@ async function writeGroupSettlement(
 }
 
 /**
- * Records the current simplified transfer between two group members. Only a
- * party can mark it paid/received; the amount is always read from the fresh
- * plan inside the locked transaction, never taken from the form.
+ * Records the current simplified transfer between two group members. Any
+ * current group member can record it (matching Splitwise's record-a-payment);
+ * the amount is always read from the fresh plan inside the locked transaction,
+ * never taken from the form.
  */
 export async function settleGroupTransfer(_prev: unknown, formData: FormData) {
   const user = await getCurrentUser();
@@ -1231,10 +1232,6 @@ export async function settleGroupTransfer(_prev: unknown, formData: FormData) {
       if (!row || row.amountCents <= 0) {
         return { ok: false as const, error: 'Nothing to settle there.' };
       }
-      if (user.id !== debtorId && user.id !== creditorId) {
-        return { ok: false as const, error: 'You can only record your own transfer.' };
-      }
-
       await writeGroupSettlement(tx, {
         fromUserId: debtorId,
         toUserId: creditorId,
@@ -1369,7 +1366,11 @@ export async function editSettlement(_prev: unknown, formData: FormData) {
     where: {
       id: settlementId,
       deletedAt: null,
-      OR: [{ fromUserId: user.id }, { toUserId: user.id }],
+      OR: [
+        { fromUserId: user.id },
+        { toUserId: user.id },
+        { groupId: { not: null }, createdById: user.id },
+      ],
     },
   });
   if (!settlement) {
@@ -1453,7 +1454,11 @@ export async function deleteSettlement(_prev: unknown, formData: FormData) {
     where: {
       id: settlementId,
       deletedAt: null,
-      OR: [{ fromUserId: user.id }, { toUserId: user.id }],
+      OR: [
+        { fromUserId: user.id },
+        { toUserId: user.id },
+        { groupId: { not: null }, createdById: user.id },
+      ],
     },
   });
   if (!settlement) {

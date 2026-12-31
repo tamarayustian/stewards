@@ -64,6 +64,7 @@ describe('group converted plan server helpers', () => {
             currency: 'USD',
             occurredAt: createdAt,
             note: null,
+            createdById: null,
           },
         ],
       }),

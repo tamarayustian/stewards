@@ -131,7 +131,14 @@ export function GroupSettlementPlan({
                         title="Mark this group transfer as received"
                       />
                     ) : (
-                      <span className="text-[10px] text-ink-muted">Not your transfer</span>
+                      <MarkGroupTransferButton
+                        groupId={groupId}
+                        debtorId={row.debtorId}
+                        creditorId={row.creditorId}
+                        currency={sharedCurrency}
+                        label="Record payment"
+                        title="Record this group transfer as paid"
+                      />
                     ))}
                 </div>
               </div>

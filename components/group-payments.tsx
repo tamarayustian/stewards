@@ -24,7 +24,10 @@ export function GroupPayments({
     <SectionLine title="Recorded payments" meta={`${payments.length}`}>
       <div className="border-t border-line">
         {payments.map((payment) => {
-          const canUndo = payment.fromUserId === viewerId || payment.toUserId === viewerId;
+          const canUndo =
+            payment.fromUserId === viewerId ||
+            payment.toUserId === viewerId ||
+            payment.createdById === viewerId;
           return (
             <div
               key={payment.id}
@@ -39,6 +42,13 @@ export function GroupPayments({
                 <span className="ml-2 text-[10.5px] text-ink-muted">
                   {formatExpenseDate(payment.occurredAt)}
                 </span>
+                {payment.createdById &&
+                  payment.createdById !== payment.fromUserId &&
+                  payment.createdById !== payment.toUserId && (
+                    <span className="ml-2 text-[10.5px] text-ink-muted">
+                      · recorded by {nameOf(payment.createdById)}
+                    </span>
+                  )}
               </p>
               <div className="flex shrink-0 items-center gap-2">
                 <Money

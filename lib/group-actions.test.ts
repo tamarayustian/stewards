@@ -2941,8 +2941,9 @@ describe('settleGroupTransfer', () => {
     expect(tx.settlement.create).not.toHaveBeenCalled();
   });
 
-  it('rejects an unrelated member without writing', async () => {
+  it('lets an unrelated group member record a payment between others', async () => {
     const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.settlement.create.mockResolvedValue(settlementRow({ groupId: GROUP }));
     tx.group.findFirst.mockResolvedValue(
       ledgerGroup({
         members: [
@@ -2961,9 +2962,23 @@ describe('settleGroupTransfer', () => {
 
     await expect(
       settleGroupTransfer(undefined, form({ debtorId: 'user-3', creditorId: PAYER })),
-    ).resolves.toEqual({ error: 'You can only record your own transfer.' });
-    expect(tx.settlement.create).not.toHaveBeenCalled();
-    expect(tx.ledgerEvent.create).not.toHaveBeenCalled();
+    ).resolves.toEqual({ ok: true });
+    expect(tx.settlement.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        fromUserId: 'user-3',
+        toUserId: PAYER,
+        amount: dec(10),
+        currency: 'HKD',
+        groupId: GROUP,
+        createdById: VIEWER.id,
+      }),
+    });
+    expect(tx.ledgerEvent.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        actorId: VIEWER.id,
+        action: 'settlement.created',
+      }),
+    });
   });
 
   it('rejects a non-member before loading the ledger', async () => {
@@ -3049,6 +3064,39 @@ describe('group settlement edit/delete', () => {
       }),
     });
     expect(rebuildPairAllocations).not.toHaveBeenCalled();
+  });
+
+  it('lets the creator edit a group payment between other members', async () => {
+    fake.db.settlement.findFirst.mockResolvedValue(
+      settlementRow({
+        groupId: GROUP,
+        fromUserId: PAYER,
+        toUserId: 'user-3',
+        createdById: VIEWER.id,
+      }),
+    );
+    const tx = useTransaction(makeTx({ role: 'member' }));
+    tx.settlement.update.mockResolvedValue(
+      settlementRow({ groupId: GROUP, fromUserId: PAYER, toUserId: 'user-3', amount: dec(12) }),
+    );
+
+    await expect(
+      editSettlement(
+        undefined,
+        fd({ settlementId: 'settlement-1', amount: '12.00', occurredAt: '2026-01-15' }),
+      ),
+    ).resolves.toEqual({ ok: true });
+    expect(fake.db.settlement.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: [
+            { fromUserId: VIEWER.id },
+            { toUserId: VIEWER.id },
+            { groupId: { not: null }, createdById: VIEWER.id },
+          ],
+        }),
+      }),
+    );
   });
 
   it('still rebuilds direct pairs when editing a direct payment', async () => {

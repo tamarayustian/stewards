@@ -15,6 +15,7 @@ export type GroupLedgerPaymentRow = {
   currency: string;
   occurredAt: Date;
   note: string | null;
+  createdById: string | null;
 };
 
 export type GroupLedgerData = {
@@ -63,6 +64,7 @@ const groupLedgerSelect = {
       currency: true,
       occurredAt: true,
       note: true,
+      createdById: true,
     },
     orderBy: { occurredAt: 'desc' },
   },
@@ -80,6 +82,7 @@ function referencedUserIds(group: GroupLedgerGroupRow): string[] {
   for (const payment of group.settlements) {
     ids.add(payment.fromUserId);
     ids.add(payment.toUserId);
+    if (payment.createdById) ids.add(payment.createdById);
   }
   return [...ids];
 }
@@ -150,6 +153,7 @@ function assembleGroup(group: GroupLedgerGroupRow, names: Map<string, string>): 
       currency: payment.currency,
       occurredAt: payment.occurredAt,
       note: payment.note,
+      createdById: payment.createdById,
     })),
   };
 }
