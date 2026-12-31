@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import type { GroupCurrencyRate } from './group-currency';
-import { computeMemberCostShares, type GroupCostShareExpense } from './group-cost-share';
+import {
+  computeSnapshotMemberCostShares,
+  computeMemberCostShares,
+  type GroupCostShareExpense,
+} from './group-cost-share';
+import type {
+  GroupPlanShareSnapshot,
+  GroupPlanShareSnapshotV1,
+  GroupPlanShareSnapshotV2,
+} from './group-plan-share';
 
 function expense(currency: string, splits: Record<string, number>): GroupCostShareExpense {
   return {
@@ -185,6 +194,124 @@ describe('computeMemberCostShares', () => {
       memberId: 'alex',
       sharedCents: 0,
       nativeCents: new Map([['CNY', 500]]),
+      unconvertedCurrencies: ['CNY'],
+    });
+  });
+});
+
+function snapshotBase() {
+  return {
+    groupName: 'Trip',
+    sharedCurrency: 'HKD',
+    sharedAt: '2026-12-31T00:00:00.000Z',
+    expiresAt: '2027-01-03T00:00:00.000Z',
+    members: [{ name: 'Alex' }, { name: 'Sam' }, { name: 'Lee' }],
+    expenses: [
+      {
+        note: 'Dinner',
+        occurredAt: '2026-12-30T00:00:00.000Z',
+        currency: 'HKD',
+        amountCents: 10000,
+        paidByName: 'Alex',
+        splits: [
+          { name: 'Alex', amountCents: 6000 },
+          { name: 'Sam', amountCents: 4000 },
+        ],
+      },
+      {
+        note: 'Snacks',
+        occurredAt: '2026-12-29T00:00:00.000Z',
+        currency: 'CNY',
+        amountCents: 1500,
+        paidByName: 'Sam',
+        splits: [
+          { name: 'Alex', amountCents: 500 },
+          { name: 'Sam', amountCents: 1000 },
+        ],
+      },
+    ],
+    plan: [],
+    rates: {
+      CNY: { rate: '1.177', toCurrency: 'HKD' },
+      HKD: { rate: '1', toCurrency: 'HKD' },
+    },
+    receiverTotals: [],
+    receiverConvertedTotals: [],
+  };
+}
+
+function snapshotV1(overrides: Partial<GroupPlanShareSnapshotV1> = {}): GroupPlanShareSnapshotV1 {
+  return { ...snapshotBase(), version: 1, ...overrides };
+}
+
+function snapshotV2(overrides: Partial<GroupPlanShareSnapshotV2> = {}): GroupPlanShareSnapshotV2 {
+  return { ...snapshotBase(), version: 2, planView: 'converted', ...overrides };
+}
+
+describe('computeSnapshotMemberCostShares', () => {
+  it('sums each member split total by display name and converts to the shared currency', () => {
+    const shares = computeSnapshotMemberCostShares(snapshotV2());
+
+    expect(shares.get('Alex')).toEqual({
+      memberId: 'Alex',
+      sharedCents: 6000 + 589,
+      nativeCents: new Map([
+        ['HKD', 6000],
+        ['CNY', 500],
+      ]),
+      unconvertedCurrencies: [],
+    });
+    expect(shares.get('Sam')).toEqual({
+      memberId: 'Sam',
+      sharedCents: 4000 + 1177,
+      nativeCents: new Map([
+        ['HKD', 4000],
+        ['CNY', 1000],
+      ]),
+      unconvertedCurrencies: [],
+    });
+    expect(shares.get('Lee')).toEqual({
+      memberId: 'Lee',
+      sharedCents: 0,
+      nativeCents: new Map(),
+      unconvertedCurrencies: [],
+    });
+    expect([...shares.keys()]).toEqual(['Alex', 'Sam', 'Lee']);
+  });
+
+  it('supports v1 snapshots', () => {
+    const shares = computeSnapshotMemberCostShares(snapshotV1());
+
+    expect(shares.get('Alex')?.sharedCents).toBe(6000 + 589);
+    expect(shares.get('Sam')?.sharedCents).toBe(4000 + 1177);
+  });
+
+  it('reports missing or wrong-target rates instead of assuming 1:1', () => {
+    const snapshot: GroupPlanShareSnapshot = snapshotV2({
+      rates: {
+        CNY: { rate: '1.177', toCurrency: 'USD' },
+        HKD: { rate: '1', toCurrency: 'HKD' },
+      },
+    });
+
+    const shares = computeSnapshotMemberCostShares(snapshot);
+
+    expect(shares.get('Alex')).toEqual({
+      memberId: 'Alex',
+      sharedCents: 6000,
+      nativeCents: new Map([
+        ['HKD', 6000],
+        ['CNY', 500],
+      ]),
+      unconvertedCurrencies: ['CNY'],
+    });
+    expect(shares.get('Sam')).toEqual({
+      memberId: 'Sam',
+      sharedCents: 4000,
+      nativeCents: new Map([
+        ['HKD', 4000],
+        ['CNY', 1000],
+      ]),
       unconvertedCurrencies: ['CNY'],
     });
   });

@@ -1,4 +1,5 @@
 import { convertCentsToTarget, type GroupCurrencyRate } from './group-currency';
+import type { GroupPlanShareSnapshot } from './group-plan-share';
 
 /**
  * Personal cost share per group member: the sum of every split amount that
@@ -60,4 +61,25 @@ export function computeMemberCostShares(input: {
   }
 
   return shares;
+}
+
+/**
+ * Derive member cost shares from an existing frozen plan snapshot, using the
+ * snapshot's disambiguated display names as member identifiers.
+ */
+export function computeSnapshotMemberCostShares(
+  snapshot: GroupPlanShareSnapshot,
+): Map<string, MemberCostShare> {
+  return computeMemberCostShares({
+    expenses: snapshot.expenses.map((expense) => ({
+      currency: expense.currency,
+      splits: expense.splits.map((split) => ({
+        memberId: split.name,
+        amountCents: split.amountCents,
+      })),
+    })),
+    memberIds: snapshot.members.map((member) => member.name),
+    sharedCurrency: snapshot.sharedCurrency,
+    rates: new Map(Object.entries(snapshot.rates)),
+  });
 }
