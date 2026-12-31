@@ -276,6 +276,7 @@ export default async function PersonDetailPage({
                       ) : null}
                     </span>
                     <span className="text-right text-[13px] text-ink">
+                      <span className="sr-only">Cost share: </span>
                       <CostShareValue share={costShare} sharedCurrency={group.sharedCurrency} />
                     </span>
                     <span
@@ -283,6 +284,7 @@ export default async function PersonDetailPage({
                         net?.gt(0) ? 'text-sage' : net?.lt(0) ? 'text-rust' : 'text-ink-muted'
                       }`}
                     >
+                      <span className="sr-only">Net position: </span>
                       {net?.gt(0) ? '+' : net?.lt(0) ? '−' : null}
                       {net && !net.isZero() ? (
                         <Money amount={net.abs()} currency={group.sharedCurrency} />
